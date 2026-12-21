@@ -21,6 +21,8 @@ if [[ "${HYPRFLUX_REBUILD_BUILDER:-0}" == 1 ]] \
     || ! docker image inspect hyprflux-iso-builder >/dev/null 2>&1; then
     docker build --pull -t hyprflux-iso-builder - < "$ROOT/tests/Dockerfile.builder"
 fi
+# Reuse cached offline Neovim plugin data, or harvest it in the builder image.
+bash "$ROOT/scripts/fetch-nvim-plugins.sh"
 docker run --rm --privileged \
     -e "HYPRFLUX_PACKAGE_CACHE=$cache_source" \
     -e "HYPRFLUX_CACHE_LIMIT_MIB=${HYPRFLUX_CACHE_LIMIT_MIB:-6144}" \

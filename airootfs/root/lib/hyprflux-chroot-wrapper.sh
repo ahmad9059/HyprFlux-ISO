@@ -456,10 +456,20 @@ if [[ -d "$ASSET_ROOT" ]]; then
         cp -a "$ASSET_ROOT/oh-my-zsh" "${TARGET_HOME}/.oh-my-zsh"
         chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.oh-my-zsh"
     fi
+    if [[ -d "$ASSET_ROOT/nvim-data/lazy" && ! -e "${TARGET_HOME}/.local/share/nvim" ]]; then
+        mkdir -p "${TARGET_HOME}/.local/share"
+        cp -a "$ASSET_ROOT/nvim-data" "${TARGET_HOME}/.local/share/nvim"
+        rm -f "${TARGET_HOME}/.local/share/nvim/.hyprflux-complete" \
+            "${TARGET_HOME}/.local/share/nvim/.hyprflux-source-revision"
+        chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.local/share/nvim"
+    fi
     for entry in \
         "nvim.git|https://github.com/ahmad9059/nvim" \
         "tmuxifier.git|https://github.com/jimeh/tmuxifier.git" \
-        "tpm.git|https://github.com/tmux-plugins/tpm"; do
+        "tpm.git|https://github.com/tmux-plugins/tpm" \
+        "dracula-tmux.git|https://git::@github.com/dracula/tmux" \
+        "vim-tmux-navigator.git|https://git::@github.com/christoomey/vim-tmux-navigator" \
+        "tmux-resurrect.git|https://git::@github.com/tmux-plugins/tmux-resurrect"; do
         repo="${entry%%|*}"
         url="${entry#*|}"
         if [[ -d "$ASSET_ROOT/git/$repo/objects" ]]; then
@@ -783,13 +793,13 @@ if [[ -d "${HYPRFLUX_DIR}/modules" ]]; then
         
         module_name=$(basename "$module")
         module_script="$module"
-        # Bound plugin bootstrap network work in chroot; configs/dotfiles are
-        # installed now and plugin managers can finish later interactively.
-        if [[ "$module_name" == 03-neovim.sh || "$module_name" == 10-tmux.sh ]]; then
+        # The pinned Neovim config is cloned now from the local cache; Lazy,
+        # base46 and all plugin repositories are already staged offline, so
+        # skip the network plugin-bootstrap command in chroot.
+        if [[ "$module_name" == 03-neovim.sh ]]; then
             module_script="/tmp/hyprflux-${module_name}"
             cp "$module" "$module_script"
-            if [[ "$module_name" == 03-neovim.sh ]]; then
-                python3 - "$module_script" <<'PATCH_NVIM_EOF'
+            python3 - "$module_script" <<'PATCH_NVIM_EOF'
 from pathlib import Path
 import sys
 path = Path(sys.argv[1])
@@ -797,25 +807,10 @@ patched = []
 for line in path.read_text().splitlines(keepends=True):
     if 'nvim --headless' in line:
         indent = line[:len(line) - len(line.lstrip())]
-        line = indent + '# chroot: nvim plugin bootstrap deferred to first launch\n'
+        line = indent + '# chroot: nvim plugin data already staged offline\n'
     patched.append(line)
 path.write_text("".join(patched))
 PATCH_NVIM_EOF
-            else
-                python3 - "$module_script" <<'PATCH_TMUX_EOF'
-from pathlib import Path
-import sys
-path = Path(sys.argv[1])
-lines = path.read_text().splitlines(keepends=True)
-patched = []
-for line in lines:
-    if line.strip() == '"$_tpm_dir/bin/install_plugins"':
-        line = line.replace('"$_tpm_dir/bin/install_plugins"',
-                            'true  # chroot: tmux plugins deferred')
-    patched.append(line)
-path.write_text("".join(patched))
-PATCH_TMUX_EOF
-            fi
         fi
         
         echo "    [B] ${module_name}..."

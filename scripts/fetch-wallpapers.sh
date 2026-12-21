@@ -8,8 +8,8 @@ dest="${1:?destination wallpapers.git path required}"
 url="${2:-https://github.com/ahmad9059/wallpapers-bank}"
 
 if [[ -d "$dest" && -d "$dest/objects" ]] \
-    && git --git-dir="$dest" rev-parse --verify HEAD >/dev/null 2>&1 \
-    && [[ -n "$(git --git-dir="$dest" ls-tree -r --name-only HEAD | head -1)" ]]; then
+    && git -c safe.directory='*' --git-dir="$dest" rev-parse --verify HEAD >/dev/null 2>&1 \
+    && [[ -n "$(git -c safe.directory='*' --git-dir="$dest" ls-tree -r --name-only HEAD | head -1)" ]]; then
     echo "==> Reusing cached wallpapers repository: $dest"
     exit 0
 fi

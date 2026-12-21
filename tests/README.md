@@ -84,11 +84,14 @@ the target cache directly (not live RAM) preserving existing downloads and 2 GiB
 free space, installs archlinux-keyring plus cached Chaotic-AUR keyring/mirrorlist
 packages, and runs all base/HyprFlux transactions without network access. The
 chroot wrapper patches upstream AUR installs to use `sudo pacman`, stages cached
-HyprFlux source, wallpapers, icons, oh-my-zsh and nvim/tmux git mirrors, and skips
-network plugin bootstrap. After a successful wrapper run the installer restores
-the original online `/etc/pacman.conf` (core/extra/multilib) and re-adds
-`[chaotic-aur]` using the installed mirrorlist, so future updates work online
-without compiling Waybar/wlogout from source.
+HyprFlux source, wallpapers, icons, oh-my-zsh and nvim/tmux git mirrors, stages
+the prebuilt Neovim Lazy plugin/base46 tree, installs tmux plugins through TPM
+using cached local git mirrors, and skips network plugin bootstrap. The
+installed-boot verifier starts Neovim and tmux with a failing fake `git` in PATH
+and requires clean offline passes. After a successful wrapper run the installer
+restores the original online `/etc/pacman.conf` (core/extra/multilib) and
+re-adds `[chaotic-aur]` using the installed mirrorlist, so future updates work
+online without compiling Waybar/wlogout from source.
 
 No external network is required during installation. Tests can prove this with
 `--offline` (QEMU user networking restricted); the installer records elapsed

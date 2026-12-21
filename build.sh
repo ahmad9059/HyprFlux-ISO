@@ -124,9 +124,20 @@ for asset in \
     "${asset_root}/oh-my-zsh" \
     "${asset_root}/git/nvim.git/objects" \
     "${asset_root}/git/tmuxifier.git/objects" \
-    "${asset_root}/git/tpm.git/objects"; do
+    "${asset_root}/git/tpm.git/objects" \
+    "${asset_root}/git/dracula-tmux.git/objects" \
+    "${asset_root}/git/vim-tmux-navigator.git/objects" \
+    "${asset_root}/git/tmux-resurrect.git/objects" \
+    "${asset_root}/nvim-data/lazy/lazy.nvim" \
+    "${asset_root}/nvim-data/base46/defaults" \
+    "${asset_root}/nvim-data/.hyprflux-complete"; do
     [[ -e "$asset" ]] || { echo "Error: required cached asset missing: ${asset}" >&2; exit 1; }
 done
+nvim_config_head=$(git -c "safe.directory=${asset_root}/git/nvim.git" \
+    --git-dir "${asset_root}/git/nvim.git" rev-parse HEAD 2>/dev/null || true)
+nvim_data_head=$(cat "${asset_root}/nvim-data/.hyprflux-source-revision" 2>/dev/null || true)
+[[ -n "$nvim_config_head" && "$nvim_data_head" == "$nvim_config_head" ]] \
+    || { echo 'Error: cached Neovim plugin data does not match the cached Neovim config revision.' >&2; exit 1; }
 compgen -G "${asset_root}/icons/*" >/dev/null \
     || { echo 'Error: cached webapp icons are missing.' >&2; exit 1; }
 

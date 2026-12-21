@@ -10,7 +10,7 @@ Build a custom Arch Linux ISO for **HyprFlux** -- a Hyprland desktop distributio
 ## Requirements
 
 - **Both UEFI and Legacy BIOS boot support**
-- **Fully offline install**: packages (repository metadata + all official/Chaotic/AUR dependencies), pinned HyprFlux source, wallpapers, icons, Neovim/tmux git mirrors and Chaotic keyring/mirrorlist are embedded in the ISO; no internet is required during installation
+- **Fully offline install**: packages (repository metadata + all official/Chaotic/AUR dependencies), pinned HyprFlux source, wallpapers, icons, Neovim/tmux git mirrors, Neovim Lazy plugin/base46 cache, tmux plugin repos and Chaotic keyring/mirrorlist are embedded in the ISO; no internet is required during installation or first Neovim/tmux launch
 - **TUI design**: Large centered HyprFlux ASCII art logo at top of screen, scrolling installation output below (Omarchy-style)
 - Two partition options: **Automatic** (wipe entire disk) and **Manual** (user partitions with EFI/Swap/Root)
 - archiso configuration: timezone search, keyboard layout search, locale selection, hostname, user creation
@@ -99,7 +99,7 @@ All plans are in `plans/` at repo root. There are 6 phases:
 ## Key Technical Decisions
 
 - **Local offline pacman repository**: build stages `airootfs/opt/hyprflux/package-cache` (gitignored) with signed official/Chaotic packages + locally built AUR-only binaries, builds `hyprflux-offline.db.tar.gz` via `repo-add --include-sigs`. Installer uses `[hyprflux-offline]` via `file://` on live and target, then restores the original online `/etc/pacman.conf` and re-adds `[chaotic-aur]` (keyring/mirrorlist packages cached) so future updates avoid AUR source builds.
-- **Offline assets**: `airootfs/opt/hyprflux/{wallpapers.git,assets,aur-packages}` are gitignored build-time caches populated by `scripts/fetch-*.sh`/`.py`; installation copies cached HyprFlux source and installs git assets via `GIT_CONFIG_SYSTEM` insteadOf.
+- **Offline assets**: `airootfs/opt/hyprflux/{wallpapers.git,assets,aur-packages}` are gitignored build-time caches populated by `scripts/fetch-*.sh`/`.py`; assets include cached HyprFlux source, nvim/tmux/tpm/tmuxifier git repos, tmux plugin repos, oh-my-zsh, webapp icons, Chaotic key/keyrings, and `assets/nvim-data` (Lazy plugins + base46 cache harvested by `scripts/fetch-nvim-plugins.py` and verified to start with git unavailable). Installation copies cached HyprFlux source/nvim data and installs git assets via `GIT_CONFIG_SYSTEM` insteadOf.
 - **Mandatory offline cache**: `build.sh` refuses builds without `HYPRFLUX_PACKAGE_CACHE`; `scripts/build-container.sh` always supplies its persistent cache. Every ISO embeds the complete offline repository.
 - **install_dir = "hyprflux"** (not default "arch") -- requires `archisobasedir=%INSTALL_DIR%` on all boot cmdlines
 - **NetworkManager only** -- no systemd-networkd (needed for nmcli/nmtui in installer)

@@ -65,6 +65,44 @@ grep -Eq '^\[chaotic-aur\]' /etc/pacman.conf || {
 }
 pacman -Q chaotic-keyring chaotic-mirrorlist >/dev/null
 echo 'HYPRFLUX_PACMAN_CONFIG_PASS'
+
+# First-launch editor/multiplexer configuration must work without network or
+# git access. Fail closed with diagnostics if a plugin asset is missing.
+mkdir -p /tmp/hyprflux-offline-bin
+printf '#!/bin/sh\necho GIT_CALLED >> /tmp/hyprflux-offline-git.log\nexit 1\n' \
+    > /tmp/hyprflux-offline-bin/git
+chmod 755 /tmp/hyprflux-offline-bin /tmp/hyprflux-offline-bin/git
+rm -f /tmp/hyprflux-offline-git.log /tmp/hyprflux-nvim-boot.log
+if ! runuser -u fluxcheck -- env HOME=/home/fluxcheck \
+        PATH=/tmp/hyprflux-offline-bin:/usr/local/bin:/usr/bin \
+        TERM=xterm-256color GIT_TERMINAL_PROMPT=0 timeout --kill-after=2s 90 \
+        nvim --headless -c 'lua print("NVIM_OFFLINE_OK")' -c 'qa' \
+        > /tmp/hyprflux-nvim-boot.log 2>&1 \
+    || ! grep -q 'NVIM_OFFLINE_OK' /tmp/hyprflux-nvim-boot.log \
+    || [[ -s /tmp/hyprflux-offline-git.log ]]; then
+    echo 'ERROR: Neovim configuration failed offline or attempted git access'
+    cat /tmp/hyprflux-nvim-boot.log || true
+    cat /tmp/hyprflux-offline-git.log || true
+    exit 1
+fi
+[[ -d /home/fluxcheck/.local/share/nvim/lazy/lazy.nvim ]]
+[[ -s /home/fluxcheck/.local/share/nvim/base46/defaults ]]
+echo 'HYPRFLUX_NEOVIM_OFFLINE_PASS'
+for plugin in tpm tmux tmux-resurrect vim-tmux-navigator; do
+    [[ -d "/home/fluxcheck/.tmux/plugins/$plugin" ]] || {
+        echo "ERROR: missing offline tmux plugin: $plugin"
+        exit 1
+    }
+done
+if ! runuser -u fluxcheck -- env HOME=/home/fluxcheck \
+        PATH=/usr/local/bin:/usr/bin TERM=xterm-256color timeout --kill-after=2s 30 \
+        tmux -L hyprflux-offline-check -f /home/fluxcheck/.tmux.conf \
+        new-session -d -s offlinecheck /bin/sleep 30; then
+    echo 'ERROR: tmux configuration failed to start offline'
+    exit 1
+fi
+runuser -u fluxcheck -- tmux -L hyprflux-offline-check kill-server 2>/dev/null || true
+echo 'HYPRFLUX_TMUX_OFFLINE_PASS'
 systemctl is-active dbus.service
 python - <<'DBUS_POLICIES'
 from pathlib import Path

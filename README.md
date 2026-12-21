@@ -65,7 +65,7 @@ current verification limits.
 - `x86_64` Arch Linux live ISO based on `archiso`
 - UEFI boot support through GRUB
 - legacy BIOS boot support through Syslinux
-- fully offline installation with an embedded pacman repository, cached HyprFlux source, wallpapers, icons, plugin git mirrors and AUR binary packages
+- fully offline installation with an embedded pacman repository, cached HyprFlux source, wallpapers, icons, plugin git mirrors, prebuilt Neovim Lazy plugin/base46 data, tmux plugins and AUR binary packages
 - custom TUI installer with HyprFlux branding, centered layout, and progress log view
 - automatic and manual disk partitioning paths
 - NetworkManager-based network setup in the live environment (optional during installation)
@@ -170,9 +170,9 @@ Preferred isolated build (Docker must already be usable; host packages are not m
 bash scripts/build-container.sh
 ```
 
-The container always uses its persistent package cache, prefetches the full live/base/desktop/full/Chaotic-AUR package set, builds missing AUR-only binary packages into `airootfs/opt/hyprflux/aur-packages/`, generates the local `[hyprflux-offline]` repository and fails if required packages are missing.
+The container always uses its persistent package cache, prefetches the full live/base/desktop/full/Chaotic-AUR package set, builds missing AUR-only binary packages into `airootfs/opt/hyprflux/aur-packages/`, prepares cached Neovim Lazy plugin/base46 data and tmux plugin repositories, generates the local `[hyprflux-offline]` repository and fails if required packages or assets are missing.
 
-Native build equivalent (also requires a populated package cache and cached AUR packages):
+Native build equivalent (also requires a populated package cache, cached AUR packages and `nvim`/git for fresh Neovim plugin data):
 
 ```bash
 sudo env HYPRFLUX_PACKAGE_CACHE=/var/cache/pacman/pkg \

@@ -35,6 +35,9 @@ REPOS = (
     ("nvim.git", "https://github.com/ahmad9059/nvim"),
     ("tmuxifier.git", "https://github.com/jimeh/tmuxifier.git"),
     ("tpm.git", "https://github.com/tmux-plugins/tpm"),
+    ("dracula-tmux.git", "https://github.com/dracula/tmux.git"),
+    ("vim-tmux-navigator.git", "https://github.com/christoomey/vim-tmux-navigator.git"),
+    ("tmux-resurrect.git", "https://github.com/tmux-plugins/tmux-resurrect.git"),
 )
 OH_MY_ZSH_REPO = "https://github.com/ohmyzsh/ohmyzsh.git"
 OH_MY_ZSH_PLUGINS = (
@@ -54,14 +57,17 @@ HYPRFLUX_REF = "74735688a2703a717694518b5699e79991c33a74"
 
 
 def git(*args, check=True, **kwargs):
-    return subprocess.run(["git", *args], check=check, **kwargs)
+    return subprocess.run(
+        ["git", "-c", "safe.directory=*", *args], check=check, **kwargs
+    )
 
 
 def cached_repo(dest, name, url):
     repo = dest / "git" / name
     if repo.is_dir() and (repo / "objects").is_dir():
         probe = subprocess.run(
-            ["git", "--git-dir", str(repo), "rev-parse", "--verify", "HEAD"],
+            ["git", "-c", "safe.directory=*", "--git-dir", str(repo),
+             "rev-parse", "--verify", "HEAD"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         if probe.returncode == 0:
@@ -178,7 +184,7 @@ def fetch_hyprflux_source(destination):
     target = destination / "hyprflux-src"
     if (target / ".git").is_dir():
         head = subprocess.run(
-            ["git", "-C", str(target), "rev-parse", "HEAD"],
+            ["git", "-c", "safe.directory=*", "-C", str(target), "rev-parse", "HEAD"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         ).stdout.strip()
         if head == HYPRFLUX_REF:

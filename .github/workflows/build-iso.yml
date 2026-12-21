@@ -42,7 +42,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm
           pacman -S --noconfirm --needed archiso grub git python gnupg gum \
-            base-devel curl unzip ca-certificates
+            base-devel curl unzip ca-certificates neovim
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -60,7 +60,7 @@ jobs:
           FAIL=0
           while IFS= read -r -d '' f; do
             bash -n "$f" 2>/dev/null || { echo "BASH SYNTAX FAIL: $f"; FAIL=1; }
-          done < <(find airootfs -name '*.sh' -print0)
+          done < <(find airootfs -path airootfs/opt/hyprflux -prune -o -name '*.sh' -print0)
           bash -n test-qemu.sh 2>/dev/null || { echo "BASH SYNTAX FAIL: test-qemu.sh"; FAIL=1; }
           [ $FAIL -eq 0 ] || exit 1
           grep -q 'systemctl reboot --force --force' airootfs/root/hyprflux-install.sh
@@ -68,6 +68,13 @@ jobs:
           grep -q -- '--removable' airootfs/root/hyprflux-install.sh
           grep -Eq 'HYPRFLUX_REF="[0-9a-f]{40}"' airootfs/root/hyprflux-install.sh
           echo "All installer scripts parse OK"
+
+      - name: Cache offline desktop assets and Neovim plugins
+        run: |
+          python3 scripts/fetch-hyprflux-assets.py --root . \
+            --destination airootfs/opt/hyprflux/assets
+          python3 scripts/fetch-nvim-plugins.py --root . \
+            --destination airootfs/opt/hyprflux/assets/nvim-data
 
       - name: Build ISO
         env:
