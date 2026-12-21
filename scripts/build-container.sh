@@ -11,7 +11,13 @@ esac
 [[ $# == 0 ]] || { echo 'Unexpected build arguments.' >&2; exit 2; }
 command -v docker >/dev/null || { echo 'Docker is required.' >&2; exit 1; }
 # Use stdin so multi-gigabyte work/out directories are never sent as context.
-docker build --pull -t hyprflux-iso-builder - < "$ROOT/tests/Dockerfile.builder"
+# Reuse the existing builder image by default so repeated builds do not
+# redownload the Arch tool layer on unstable networks. Set
+# HYPRFLUX_REBUILD_BUILDER=1 to refresh it from Dockerfile.builder.
+if [[ "${HYPRFLUX_REBUILD_BUILDER:-0}" == 1 ]] \
+    || ! docker image inspect hyprflux-iso-builder >/dev/null 2>&1; then
+    docker build --pull -t hyprflux-iso-builder - < "$ROOT/tests/Dockerfile.builder"
+fi
 docker run --rm --privileged \
     -e "HYPRFLUX_PACKAGE_CACHE=$cache_source" \
     -e "HYPRFLUX_CACHE_LIMIT_MIB=${HYPRFLUX_CACHE_LIMIT_MIB:-4096}" \

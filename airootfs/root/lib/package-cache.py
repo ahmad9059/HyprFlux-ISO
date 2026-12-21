@@ -14,7 +14,8 @@ import time
 ARCHIVE = re.compile(r"[A-Za-z0-9@_+.:~-]+\.pkg\.tar\.(?:zst|xz|gz)")
 PRIORITY = ('linux', 'linux-firmware', 'mkinitcpio', 'glibc', 'systemd', 'pacman',
             'archlinux-keyring', 'grub', 'networkmanager', 'mesa', 'hyprland',
-            'waybar', 'pipewire', 'wireplumber', 'sddm', 'firefox', 'chromium')
+            'waybar', 'waybar-git', 'wlogout', 'yay-bin', 'pipewire',
+            'wireplumber', 'sddm', 'firefox', 'chromium')
 
 
 def identity(name):
@@ -111,52 +112,78 @@ def seed(source, destination, reserve, report=None):
                 copied_bytes=0, skipped_existing=0, source_absent=True)) + '\n')
         return
     # An integrity failure disables the optional seed, not signature validation.
-    entries = json.loads(manifest.read_text())['files']
-    validated = {}
-    for entry in entries:
+    raw_entries = json.loads(manifest.read_text())['files']
+    expected = {}
+    for entry in raw_entries:
         name = entry['name']
         package = name.removesuffix('.sig')
         if not ARCHIVE.fullmatch(package) or name not in (package, package + '.sig'):
             raise ValueError('Unsafe package-cache manifest filename')
-        path = source / name
-        if (name in validated or path.is_symlink() or not path.is_file()
-                or path.stat().st_size != entry['size'] or digest(path) != entry['sha256']):
-            raise ValueError(f'Package-cache integrity failure: {name}')
-        validated[name] = path
-    destination.mkdir(parents=True, exist_ok=True)
+        if name in expected:
+            raise ValueError(f'Duplicate package-cache manifest entry: {name}')
+        if not isinstance(entry.get('size'), int) or not isinstance(entry.get('sha256'), str):
+            raise ValueError('Invalid package-cache manifest entry')
+        expected[name] = entry
+    pairs = []
+    for name, entry in expected.items():
+        if name.endswith('.sig'):
+            continue
+        if name + '.sig' not in expected:
+            raise ValueError(f'Package signature absent from manifest: {name}')
+        pairs.append((name, entry, name + '.sig', expected[name + '.sig']))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Copy and hash each archive in ONE pass into a same-filesystem staging
+    # directory. Publish only after every staged file validates, so a corrupt
+    # cache never creates/alters the destination and reads happen once.
+    stage = Path(tempfile.mkdtemp(prefix='.hyprflux-cache-stage-', dir=destination.parent))
     copied = 0
     copied_bytes = 0
     skipped_existing = 0
-    for name, path in validated.items():
-        if name.endswith('.sig'):
-            continue
-        if name + '.sig' not in validated:
-            raise ValueError(f'Package signature absent from manifest: {name}')
-        pair = (path, validated[name + '.sig'])
-        # Never overwrite packages/signatures downloaded by pacstrap or a retry.
-        if any(os.path.lexists(destination / item.name) for item in pair):
-            skipped_existing += 1
-            continue
-        needed = sum(item.stat().st_size for item in pair)
-        if shutil.disk_usage(destination).free < needed + reserve:
-            print('Package-cache seed stopped: preserving target free-space reserve.')
-            break
-        for item in pair:
-            with tempfile.NamedTemporaryFile(dir=destination, prefix='.hyprflux-cache-') as temporary:
-                with item.open('rb') as stream:
-                    shutil.copyfileobj(stream, temporary)
-                temporary.flush()
-                os.chmod(temporary.name, 0o644)
-                # Atomic, no-clobber publication on the target filesystem.
+    try:
+        for package_name, package_entry, sig_name, sig_entry in pairs:
+            # Never overwrite packages/signatures downloaded by pacstrap or a retry.
+            if os.path.lexists(destination / package_name) or os.path.lexists(destination / sig_name):
+                skipped_existing += 1
+                continue
+            needed = package_entry['size'] + sig_entry['size']
+            if shutil.disk_usage(destination.parent).free < needed + reserve:
+                print('Package-cache seed stopped: preserving target free-space reserve.')
+                break
+            for name, entry in ((package_name, package_entry), (sig_name, sig_entry)):
+                source_path = source / name
+                if source_path.is_symlink() or not source_path.is_file() \
+                        or source_path.stat().st_size != entry['size']:
+                    raise ValueError(f'Package-cache integrity failure: {name}')
+                target = stage / name
+                hasher = hashlib.sha256()
+                with source_path.open('rb') as input_stream, target.open('wb') as output_stream:
+                    while True:
+                        chunk = input_stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        hasher.update(chunk)
+                        output_stream.write(chunk)
+                os.chmod(target, 0o644)
+                if hasher.hexdigest() != entry['sha256']:
+                    raise ValueError(f'Package-cache integrity failure: {name}')
+            copied += 1
+            copied_bytes += needed
+        if not destination.exists():
+            os.rename(stage, destination)
+            stage = None
+        else:
+            # Atomic, no-clobber publication on the target filesystem.
+            for staged in stage.iterdir():
                 try:
-                    os.link(temporary.name, destination / item.name)
+                    os.link(staged, destination / staged.name)
                 except FileExistsError:
                     pass
-        copied += 1
-        copied_bytes += needed
+    finally:
+        if stage is not None and stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
     if report is not None:
         report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(dict(available_pairs=len(validated) // 2,
+        report.write_text(json.dumps(dict(available_pairs=len(pairs),
             copied_pairs=copied, copied_bytes=copied_bytes, skipped_existing=skipped_existing,
             elapsed_seconds=round(time.monotonic() - started, 3)), indent=2) + '\n')
     print(f'Seeded {copied} package pairs; pacman still checks versions and signatures.')

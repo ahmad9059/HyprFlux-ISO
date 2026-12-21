@@ -193,6 +193,35 @@ class PromptDownloadTests(unittest.TestCase):
         self.assertIn('can fit at most 4 GiB', result.stdout)
         self.assertIn('REACHED_PARTITIONING', result.stdout)
 
+    def test_full_profile_exact_minimum_disk_skips_swap_prompt(self):
+        result = self.check_bash('''
+            source airootfs/root/hyprflux-install.sh
+            show_banner() { :; }
+            set_status() { :; }
+            log_warn() { :; }
+            disk_is_installable() { return 0; }
+            lsblk() { printf '/dev/fixture 33G Fixture\\n'; }
+            tui_menu() { printf '/dev/fixture (33G) Fixture'; }
+            blockdev() { echo 35433480192; }
+            tui_input() { printf yes; }
+            tui_yesno() { printf WRONG_SWAP_PROMPT; return 1; }
+            tui_print() { printf 'SHOWN_INFO=%s\\n' "$*"; }
+            start_progress() { PROGRESS_LOG=$(mktemp); printf 'REACHED_PARTITIONING\\n'; }
+            stop_progress() { :; }
+            sgdisk() { return 17; }
+            wipefs() { return 0; }
+            die() { printf 'DIED=%s\\n' "$*"; exit 42; }
+            INSTALL_PROFILE=full
+            set +e
+            ( step_disk_auto )
+            status=$?
+            set -e
+            [[ $status == 42 ]]
+        ''')
+        self.assertIn('No room for swap', result.stdout)
+        self.assertIn('REACHED_PARTITIONING', result.stdout)
+        self.assertNotIn('WRONG_SWAP_PROMPT', result.stdout)
+
     def test_parallel_download_configuration_is_atomic_and_idempotent(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / 'pacman.conf'

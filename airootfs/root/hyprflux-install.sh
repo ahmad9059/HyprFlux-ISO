@@ -374,21 +374,24 @@ step_disk_auto() {
     local swap_gib=0 max_swap_gib=$((disk_gib - base_required_gib))
     tui_print "Swap is recommended for systems with less than 16GB RAM."
     tui_print ""
-    if tui_yesno "Create a swap partition?"; then
+    if (( max_swap_gib <= 0 )); then
+        tui_print "No room for swap beyond the ${base_required_gib} GiB profile requirement; continuing without swap."
+    elif tui_yesno "Create a swap partition?"; then
+        local swap_input
         while true; do
-            local swap_input
-            swap_input=$(tui_input "Swap size (GB)" "4") || { INSTALL_RESELECT_DISK=true; return 0; }
+            if ! swap_input=$(tui_input "Swap size (GB)" "4"); then
+                USE_SWAP=false
+                SWAP_SIZE=0
+                swap_gib=0
+                break
+            fi
             [[ -z "$swap_input" ]] && swap_input="4"
             if ! [[ "$swap_input" =~ ^[1-9][0-9]{0,3}$ ]]; then
                 tui_error "Invalid swap size '${swap_input}' — enter a positive number (e.g. 4, 8, 16)."
                 continue
             fi
             if (( swap_input > max_swap_gib )); then
-                if (( max_swap_gib > 0 )); then
-                    tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB and can fit at most ${max_swap_gib} GiB of swap for the ${INSTALL_PROFILE} profile. Enter ${max_swap_gib} or less."
-                else
-                    tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB: there is no room for swap beyond the ${base_required_gib} GiB system requirement. Cancel to continue without swap."
-                fi
+                tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB and can fit at most ${max_swap_gib} GiB of swap for the ${INSTALL_PROFILE} profile. Enter ${max_swap_gib} or less, or cancel to continue without swap."
                 continue
             fi
             SWAP_SIZE="$swap_input"
@@ -685,12 +688,15 @@ confirm_install_clock() {
 
 prepare_installation() {
     INSTALL_PREFLIGHT_READY=false
+    MIRRORS_REFRESHED=false
     confirm_install_clock
+    local preflight_attempt=0
     while true; do
+        preflight_attempt=$((preflight_attempt + 1))
         start_progress "Checking package signing keys before base installation..."
         local ready=false
         if configure_parallel_downloads /etc/pacman.conf >> "$PROGRESS_LOG" 2>&1 \
-            && refresh_mirrors >> "$PROGRESS_LOG" 2>&1 \
+            && { refresh_mirrors >> "$PROGRESS_LOG" 2>&1; MIRRORS_REFRESHED=true; } \
             && timeout --kill-after=5s 125 systemctl start pacman-init.service >> "$PROGRESS_LOG" 2>&1 \
             && timeout --kill-after=5s 180 pacman -Sy --needed --noconfirm archlinux-keyring >> "$PROGRESS_LOG" 2>&1; then
             ready=true
@@ -700,14 +706,19 @@ prepare_installation() {
             INSTALL_PREFLIGHT_READY=true
             return 0
         fi
+        if (( preflight_attempt < 2 )); then
+            log_warn "Signing-key preflight failed; retrying automatically..."
+            sleep 2
+            continue
+        fi
         show_banner
         log_warn "Signing-key preflight failed or timed out before base installation."
         local choice
         choice=$(tui_menu "Check connectivity and date/time. Logs: ${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}" \
             "Retry preflight" "Open shell" "Cancel installation") || cancel_installation
         case "$choice" in
-            "Retry"*) confirm_install_clock ;;
-            "Open shell"*) bash || true; confirm_install_clock ;;
+            "Retry"*) preflight_attempt=0; confirm_install_clock ;;
+            "Open shell"*) bash || true; preflight_attempt=0; confirm_install_clock ;;
             *) cancel_installation ;;
         esac
     done
@@ -736,7 +747,12 @@ step_base_install() {
     # --- Phase 1: Optimize mirrors ---
     start_progress "Finding fastest mirrors..."
 
-    refresh_mirrors >> "$PROGRESS_LOG" 2>&1
+    if [[ "${MIRRORS_REFRESHED:-false}" == true ]]; then
+        printf '==> Reusing mirrors prepared by preflight.\n' >> "$PROGRESS_LOG" 2>&1
+    else
+        refresh_mirrors >> "$PROGRESS_LOG" 2>&1
+        MIRRORS_REFRESHED=true
+    fi
 
     # Guard: a zero-byte/empty mirrorlist would make every pacstrap retry
     # fail with a confusing error. Fall back to the ISO's default mirrors.
@@ -1173,12 +1189,17 @@ step_install_hyprflux() {
     chmod 755 "${MOUNT_POINT}/root/hyprflux-chroot-wrapper.sh"
     cp "${SCRIPT_DIR}/lib/run-stage.py" "${MOUNT_POINT}/root/hyprflux-run-stage.py"
 
-    # Expose the ISO's cached wallpaper repository to the chroot module; it is
-    # cloned into the target user's Pictures folder without network access.
+    # Expose the ISO's cached wallpaper/assets repositories to the chroot
+    # modules; they clone/install locally without network access.
     if [[ -d /opt/hyprflux/wallpapers.git/objects ]]; then
         mkdir -p "${MOUNT_POINT}/opt/hyprflux"
         rm -rf "${MOUNT_POINT}/opt/hyprflux/wallpapers.git"
         cp -a /opt/hyprflux/wallpapers.git "${MOUNT_POINT}/opt/hyprflux/wallpapers.git"
+    fi
+    if [[ -d /opt/hyprflux/assets ]]; then
+        mkdir -p "${MOUNT_POINT}/opt/hyprflux"
+        rm -rf "${MOUNT_POINT}/opt/hyprflux/assets"
+        cp -a /opt/hyprflux/assets "${MOUNT_POINT}/opt/hyprflux/assets"
     fi
 
     show_banner

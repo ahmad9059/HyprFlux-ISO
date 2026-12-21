@@ -137,7 +137,7 @@ class AuditFixTests(unittest.TestCase):
             mirrors.write_text('# No active servers in fresh live environment\n')
             self.check(f'''
                 source airootfs/root/lib/common.sh
-                timeout() {{ [[ $1 == 25 && $2 == reflector ]]; return 124; }}
+                timeout() {{ [[ $1 == 12 && $2 == reflector ]]; return 124; }}
                 refresh_mirrors {str(mirrors)!r}
             ''')
             self.assertEqual(mirrors.read_text().splitlines(), [

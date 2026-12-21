@@ -360,8 +360,8 @@ setup_mirrors() {
 refresh_mirrors() {
     local destination="${1:-/etc/pacman.d/mirrorlist}" candidate
     candidate=$(mktemp "${destination}.XXXXXX") || return 1
-    if timeout 25 reflector --latest 20 --protocol https --sort rate \
-        --download-timeout 5 --save "$candidate" \
+    if timeout 12 reflector --latest 20 --protocol https --sort rate \
+        --download-timeout 4 --save "$candidate" \
         && grep -Eq '^[[:space:]]*Server[[:space:]]*=' "$candidate"; then
         chmod 644 "$candidate"
         mv -f "$candidate" "$destination"

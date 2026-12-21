@@ -207,25 +207,45 @@ configure_chaotic_aur() {
         && [[ -f /etc/pacman.d/chaotic-mirrorlist ]] && return 0
     echo "==> Enabling Chaotic-AUR binary repository..."
     local work fingerprint=3056513887B78AEB keyring mirrorlist
+    local local_key=/opt/hyprflux/assets/chaotic-key.asc
     work=$(mktemp -d /tmp/chaotic-aur.XXXXXX) || return 1
     if ! pacman-key --list-keys "$fingerprint" >/dev/null 2>&1; then
-        if ! timeout 60 pacman-key --recv-key "$fingerprint" --keyserver keyserver.ubuntu.com >/dev/null 2>&1; then
-            curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 60 \
-                "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${fingerprint}" \
-                -o "$work/key.asc" || { rm -rf "$work"; return 1; }
-            pacman-key --add "$work/key.asc" >/dev/null || { rm -rf "$work"; return 1; }
+        if [[ -r "$local_key" ]]; then
+            pacman-key --add "$local_key" >/dev/null 2>&1 || true
+        fi
+        if ! pacman-key --list-keys "$fingerprint" >/dev/null 2>&1; then
+            if ! timeout 60 pacman-key --recv-key "$fingerprint" --keyserver keyserver.ubuntu.com >/dev/null 2>&1; then
+                curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 60 \
+                    "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${fingerprint}" \
+                    -o "$work/key.asc" || { rm -rf "$work"; return 1; }
+                pacman-key --add "$work/key.asc" >/dev/null || { rm -rf "$work"; return 1; }
+            fi
         fi
         pacman-key --lsign-key "$fingerprint" >/dev/null || { rm -rf "$work"; return 1; }
     fi
-    keyring="$work/chaotic-keyring.pkg.tar.zst"
-    mirrorlist="$work/chaotic-mirrorlist.pkg.tar.zst"
-    curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
-        -o "$keyring" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst \
-        || { rm -rf "$work"; return 1; }
-    curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
-        -o "$mirrorlist" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst \
-        || { rm -rf "$work"; return 1; }
-    pacman -U --noconfirm "$keyring" "$mirrorlist" || { rm -rf "$work"; return 1; }
+    # Use seeded ISO cache packages when available, avoiding extra downloads.
+    keyring=""; mirrorlist=""
+    for candidate in /var/cache/pacman/pkg/chaotic-keyring-*.pkg.tar.zst; do
+        [[ -f "$candidate" ]] && keyring="$candidate" && break
+    done
+    for candidate in /var/cache/pacman/pkg/chaotic-mirrorlist-*.pkg.tar.zst; do
+        [[ -f "$candidate" ]] && mirrorlist="$candidate" && break
+    done
+    if [[ -z "$keyring" ]]; then
+        keyring="$work/chaotic-keyring.pkg.tar.zst"
+        curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+            -o "$keyring" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst \
+            || { rm -rf "$work"; return 1; }
+    fi
+    if [[ -z "$mirrorlist" ]]; then
+        mirrorlist="$work/chaotic-mirrorlist.pkg.tar.zst"
+        curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+            -o "$mirrorlist" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst \
+            || { rm -rf "$work"; return 1; }
+    fi
+    pacman -U --noconfirm "$keyring" || { rm -rf "$work"; return 1; }
+    pacman-key --populate chaotic >/dev/null || { rm -rf "$work"; return 1; }
+    pacman -U --noconfirm "$mirrorlist" || { rm -rf "$work"; return 1; }
     rm -rf "$work"
     if ! grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf; then
         printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n' >> /etc/pacman.conf
@@ -362,12 +382,16 @@ for mirror in \
         || printf 'Server = %s\n' "$mirror" >> /etc/pacman.d/mirrorlist
 done
 RETRY_MIRRORLIST=/etc/pacman.d/mirrorlist
+if configure_chaotic_aur; then
+    :
+else
+    echo '[WARN] Chaotic-AUR setup failed; binary AUR packages may be unavailable.'
+    pacman_retry -Sy --noconfirm || { echo '[ERROR] Package database sync failed.'; exit 1; }
+fi
+
 # Never run a full system upgrade here: cached build packages are already
 # current and -S --needed installs only what is missing, using the target
-# cache seeded from the ISO. The target has no sync database until -Sy runs
-# (pacstrap resolves packages without persisting it), so refresh metadata
-# first without upgrading installed packages.
-pacman_retry -Sy --noconfirm || { echo '[ERROR] Package database sync failed.'; exit 1; }
+# cache seeded from the ISO.
 pacman_retry -S --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
     kitty foot rofi swaync networkmanager pipewire pipewire-audio pipewire-pulse pipewire-alsa pipewire-jack wireplumber sof-firmware \
     xdg-desktop-portal-hyprland xdg-desktop-portal-gtk polkit hyprpolkitagent \
@@ -384,14 +408,41 @@ pacman_retry -S --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
 
 # Chaotic-AUR provides prebuilt binaries for AUR names (waybar-git, wlogout,
 # visual-studio-code-bin, ...) so packages download instead of compiling.
-configure_chaotic_aur || echo '[WARN] Chaotic-AUR setup failed; binary AUR packages may be unavailable.'
-
-# --- Pre-set shell to zsh (only if zsh is already installed) ---
+# Configuring it also syncs the package databases needed by the transaction.
 # zsh.sh in Phase A installs zsh; we set the shell after that runs.
 # Here we ensure at minimum /bin/bash is set so 'su -' works reliably.
 usermod -s /bin/bash "${TARGET_USER}" 2>/dev/null || true
 
 echo "    Shims installed."
+
+# Stage cached assets before Phase A: oh-my-zsh, icons, and local git mirrors
+# make the install fast and independent of flaky GitHub/CDN connectivity.
+ASSET_ROOT=/opt/hyprflux/assets
+GIT_CONFIG_FILE=/tmp/hyprflux-gitconfig
+: > "$GIT_CONFIG_FILE"
+mkdir -p "${TARGET_HOME}"
+if [[ -d "$ASSET_ROOT" ]]; then
+    chown -R "${TARGET_USER}:${TARGET_USER}" "$ASSET_ROOT"
+    if [[ -d "$ASSET_ROOT/icons" ]]; then
+        mkdir -p "${TARGET_HOME}/.local/share/icons/apps"
+        cp -a "$ASSET_ROOT/icons/." "${TARGET_HOME}/.local/share/icons/apps/"
+        chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.local"
+    fi
+    if [[ -d "$ASSET_ROOT/oh-my-zsh" && ! -e "${TARGET_HOME}/.oh-my-zsh" ]]; then
+        cp -a "$ASSET_ROOT/oh-my-zsh" "${TARGET_HOME}/.oh-my-zsh"
+        chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.oh-my-zsh"
+    fi
+    for entry in \
+        "nvim.git|https://github.com/ahmad9059/nvim" \
+        "tmuxifier.git|https://github.com/jimeh/tmuxifier.git" \
+        "tpm.git|https://github.com/tmux-plugins/tpm"; do
+        repo="${entry%%|*}"
+        url="${entry#*|}"
+        if [[ -d "$ASSET_ROOT/git/$repo/objects" ]]; then
+            printf '[url "%s"]\n\tinsteadOf = %s\n' "$ASSET_ROOT/git/$repo" "$url" >> "$GIT_CONFIG_FILE"
+        fi
+    done
+fi
 
 # ============================================================================
 # PHASE A: Run base-installer install scripts
@@ -464,8 +515,11 @@ run_as_user "${INSTALL_SCRIPTS}/00-base.sh"
 echo "[A2] Configuring pacman..."
 run_as_user "${INSTALL_SCRIPTS}/pacman.sh"
 
-# A3: Install yay (AUR helper)
+# A3: Install yay AUR helper (binary package from Chaotic-AUR/cache first)
 echo "[A3] Installing yay AUR helper..."
+if ! command -v yay >/dev/null; then
+    pacman_retry -S --needed --noconfirm yay-bin >/dev/null 2>&1 || true
+fi
 if ! command -v yay >/dev/null; then run_as_user "${INSTALL_SCRIPTS}/yay.sh"; fi
 
 # Verify yay was installed and is in PATH
@@ -634,6 +688,11 @@ echo ""
 
 # --- Create config environment file for modules ---
 # HyprFlux modules expect certain variables from dotsSetup.sh
+wallpaper_repo_for_target="https://github.com/ahmad9059/wallpapers-bank"
+if [[ -d /opt/hyprflux/wallpapers.git/objects ]]; then
+    chown -R "${TARGET_USER}:${TARGET_USER}" /opt/hyprflux/wallpapers.git
+    wallpaper_repo_for_target="/opt/hyprflux/wallpapers.git"
+fi
 CONFIG_ENV_FILE="/tmp/hyprflux-module-env.sh"
 cat > "${CONFIG_ENV_FILE}" << MODULE_ENV_EOF
 export HYPRFLUX_ISO_MODE=1
@@ -656,11 +715,7 @@ export CURSOR_SIZE=24
 export FONT_NAME="Adwaita Sans 11"
 export TERMINAL="kitty"
 export BROWSER="chromium"
-export WALLPAPER_REPO="https://github.com/ahmad9059/wallpapers-bank"
-if [[ -d /opt/hyprflux/wallpapers.git/objects ]]; then
-    chown -R "${TARGET_USER}:${TARGET_USER}" /opt/hyprflux/wallpapers.git
-    export WALLPAPER_REPO="/opt/hyprflux/wallpapers.git"
-fi
+export WALLPAPER_REPO="${wallpaper_repo_for_target}"
 export WALLPAPER_DIR="${TARGET_HOME}/Pictures/wallpapers"
 export BACKUP_DIR="${TARGET_HOME}/dotfiles_backup"
 export NVIM_CONFIG_DIR="${TARGET_HOME}/.config/nvim"
@@ -684,6 +739,17 @@ if [[ -d "${HYPRFLUX_DIR}/modules" ]]; then
         
         module_name=$(basename "$module")
         module_script="$module"
+        # Bound plugin bootstrap network work in chroot; configs/dotfiles are
+        # installed now and plugin managers can finish later interactively.
+        if [[ "$module_name" == 03-neovim.sh || "$module_name" == 10-tmux.sh ]]; then
+            module_script="/tmp/hyprflux-${module_name}"
+            cp "$module" "$module_script"
+            if [[ "$module_name" == 03-neovim.sh ]]; then
+                sed -i "s|nvim --headless -c 'qa'|timeout 30 nvim --headless -c 'qa'|; s|nvim --headless -c 'Lazy sync' -c 'qa'|timeout 60 nvim --headless -c 'Lazy sync' -c 'qa'|" "$module_script"
+            else
+                sed -i 's#"$_tpm_dir/bin/install_plugins"#timeout 60 "$_tpm_dir/bin/install_plugins" || true#' "$module_script"
+            fi
+        fi
         
         echo "    [B] ${module_name}..."
         # A separate strict Bash process preserves errexit even though the
@@ -691,6 +757,7 @@ if [[ -d "${HYPRFLUX_DIR}/modules" ]]; then
         run_stage 1200 su - "${TARGET_USER}" -s /bin/bash -c "
             set -e
             export HOME=\"${TARGET_HOME}\"
+            export GIT_CONFIG_SYSTEM=\"${GIT_CONFIG_FILE}\"
             source \"${CONFIG_ENV_FILE}\"
             cd \"${HYPRFLUX_DIR}\"
             source lib/common.sh
@@ -710,8 +777,8 @@ fi
 echo ""
 echo "    Phase B complete."
 
-# Cached wallpaper repository copied from the ISO only served module 12.
-rm -rf /opt/hyprflux/wallpapers.git
+# Cached repositories/icons copied from the ISO only served the install.
+rm -rf /opt/hyprflux/wallpapers.git "$ASSET_ROOT" "$GIT_CONFIG_FILE"
 
 validate_waybar "${TARGET_HOME}/.config/waybar" || exit 1
 # Desktop assets/setup belong to the pinned HyprFlux modules. Validate their
@@ -913,7 +980,7 @@ rm -f /usr/local/bin/chsh
 rm -f /usr/local/bin/gsettings
 rm -f /usr/local/bin/nwg-look
 rm -f /usr/local/bin/yay-iso
-rm -f "${CONFIG_ENV_FILE}"
+rm -f "${CONFIG_ENV_FILE}" /tmp/hyprflux-03-neovim.sh /tmp/hyprflux-10-tmux.sh /tmp/hyprflux-gitconfig
 
 # Restore original Global_functions.sh if backed up
 if [[ -f "${INSTALL_SCRIPTS}/Global_functions.sh.bak" ]]; then

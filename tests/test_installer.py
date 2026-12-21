@@ -406,7 +406,9 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_syntax(self):
-        paths = list((ROOT / "airootfs").rglob("*.sh"))
+        generated = ROOT / "airootfs/opt/hyprflux"
+        paths = [path for path in (ROOT / "airootfs").rglob("*.sh")
+                 if not path.is_relative_to(generated)]
         paths += list((ROOT / "tests").glob("*.sh"))
         paths += list((ROOT / "scripts").glob("*.sh"))
         paths += [ROOT / name for name in ("build.sh", "test-qemu.sh", "profiledef.sh")]
@@ -611,11 +613,26 @@ class InstallerTests(unittest.TestCase):
         build = (ROOT / 'build.sh').read_text()
         self.assertIn('scripts/fetch-wallpapers.sh', build)
         self.assertIn('HYPRFLUX_CACHE_WALLPAPERS', build)
+        self.assertIn('scripts/fetch-hyprflux-assets.py', build)
         installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         self.assertIn('/opt/hyprflux/wallpapers.git/objects', installer)
+        self.assertIn('/opt/hyprflux/assets', installer)
         wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
-        self.assertIn('export WALLPAPER_REPO="/opt/hyprflux/wallpapers.git"', wrapper)
+        self.assertIn('export WALLPAPER_REPO="${wallpaper_repo_for_target}"', wrapper)
+        self.assertIn('wallpaper_repo_for_target="/opt/hyprflux/wallpapers.git"', wrapper)
         self.assertIn('rm -rf /opt/hyprflux/wallpapers.git', wrapper)
+        self.assertIn('ASSET_ROOT=/opt/hyprflux/assets', wrapper)
+        self.assertIn('${TARGET_HOME}/.oh-my-zsh', wrapper)
+        self.assertIn('GIT_CONFIG_SYSTEM=', wrapper)
+        self.assertIn('/opt/hyprflux/assets/chaotic-key.asc', wrapper)
+        self.assertIn('/var/cache/pacman/pkg/chaotic-keyring-*.pkg.tar.zst', wrapper)
+        self.assertIn('scripts/fetch-hyprflux-assets.py', build)
+        self.assertLess(wrapper.index('ASSET_ROOT=/opt/hyprflux/assets'),
+                        wrapper.index('# PHASE A: Run base-installer'))
+        env_block = wrapper.split('<< MODULE_ENV_EOF\n', 1)[1].split('\nMODULE_ENV_EOF', 1)[0]
+        self.assertNotIn('chown', env_block)
+        self.assertLess(wrapper.index('chown -R "${TARGET_USER}:${TARGET_USER}" /opt/hyprflux/wallpapers.git'),
+                        wrapper.index('<< MODULE_ENV_EOF\n'))
         # Exercise the cache builder against a local repository, no network.
         with tempfile.TemporaryDirectory(prefix='hyprflux-wallpapers-test-') as temp:
             source = Path(temp) / 'source'

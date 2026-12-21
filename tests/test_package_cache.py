@@ -124,7 +124,9 @@ class PackageCacheTests(unittest.TestCase):
         spec.loader.exec_module(prefetch)
         packages = prefetch.collect(ROOT)
         for expected in ('base', 'linux', 'grub', 'gum', 'zsh', 'hyprland',
-                         'sddm', 'firefox', 'ttf-jetbrains-mono-nerd', 'obs-studio'):
+                         'sddm', 'firefox', 'ttf-jetbrains-mono-nerd', 'obs-studio',
+                         'qt6-virtualkeyboard', 'cmake', 'scdoc', 'rust',
+                         'waybar-git', 'wlogout', 'yay-bin', 'visual-studio-code-bin'):
             self.assertIn(expected, packages)
         self.assertEqual(len(packages), len(set(packages)))
         self.assertNotIn('--noconfirm', packages)

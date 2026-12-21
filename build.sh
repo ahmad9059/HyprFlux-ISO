@@ -84,6 +84,11 @@ if [[ "${HYPRFLUX_CACHE_WALLPAPERS:-1}" == 1 ]]; then
         "${HYPRFLUX_WALLPAPER_REPO:-https://github.com/ahmad9059/wallpapers-bank}"; then
         echo '==> WARNING: Could not cache wallpapers; installer will clone them online.' >&2
     fi
+    if ! python3 "${SCRIPT_DIR}/scripts/fetch-hyprflux-assets.py" \
+        --root "${SCRIPT_DIR}" \
+        --destination "${SCRIPT_DIR}/airootfs/opt/hyprflux/assets"; then
+        echo '==> WARNING: Some Neovim/tmux repositories or webapp icons could not be cached.' >&2
+    fi
 fi
 
 echo "==> Cleaning previous build artifacts..."
@@ -99,22 +104,27 @@ if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" || "$HYPRFLUX_COMPRESSION" == zstd ]]; th
         cp -a -- "${SCRIPT_DIR}/${entry}" "${STAGED_PROFILE}/"
     done
     if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" ]]; then
+        cache_list_ready=false
         if [[ "${HYPRFLUX_PREFETCH_PACKAGES:-1}" == 1 ]]; then
-            echo '==> Prefetching live, base and HyprFlux desktop packages into cache...'
+            echo '==> Prefetching live, base, HyprFlux, and Chaotic-AUR packages into cache...'
             python3 "${SCRIPT_DIR}/scripts/prefetch-packages.py" \
                 --cache "$HYPRFLUX_PACKAGE_CACHE" \
                 --config "${SCRIPT_DIR}/pacman.conf" \
-                --root "${SCRIPT_DIR}"
+                --root "${SCRIPT_DIR}" \
+                --repository-list "${STAGED_PROFILE}/repository-packages.txt"
+            cache_list_ready=true
         fi
-        # Sync metadata into an EMPTY isolated database. Do not partially
-        # upgrade or change the native build host's installed/sync databases.
         mkdir -p "${STAGED_PROFILE}/cache-db/local" "${STAGED_PROFILE}/cache-db/sync"
-        echo '==> Refreshing isolated cache metadata (host package database unchanged)...'
-        timeout --kill-after=5s 180 pacman --config "${SCRIPT_DIR}/pacman.conf" \
-            --dbpath "${STAGED_PROFILE}/cache-db" --logfile "${STAGED_PROFILE}/cache-db/pacman.log" \
-            -Sy --noconfirm
-        pacman --config "${SCRIPT_DIR}/pacman.conf" --dbpath "${STAGED_PROFILE}/cache-db" -Sl \
-            > "${STAGED_PROFILE}/repository-packages.txt"
+        if [[ "$cache_list_ready" != true ]]; then
+            # Sync metadata into an EMPTY isolated database. Do not partially
+            # upgrade or change the native build host's installed/sync databases.
+            echo '==> Refreshing isolated cache metadata (host package database unchanged)...'
+            timeout --kill-after=5s 180 pacman --config "${SCRIPT_DIR}/pacman.conf" \
+                --dbpath "${STAGED_PROFILE}/cache-db" --logfile "${STAGED_PROFILE}/cache-db/pacman.log" \
+                -Sy --noconfirm
+            pacman --config "${SCRIPT_DIR}/pacman.conf" --dbpath "${STAGED_PROFILE}/cache-db" -Sl \
+                > "${STAGED_PROFILE}/repository-packages.txt"
+        fi
         python3 "${SCRIPT_DIR}/airootfs/root/lib/package-cache.py" stage \
             "$HYPRFLUX_PACKAGE_CACHE" "${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache" \
             --limit-mib "${HYPRFLUX_CACHE_LIMIT_MIB:-4096}" \
