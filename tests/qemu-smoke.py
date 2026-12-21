@@ -217,24 +217,45 @@ def main():
         else:
             command += ["-device", "nvme,drive=target,serial=HYPRFLUX_TEST"]
     if args.three_d:
-        nodes = sorted(Path("/dev/dri").glob("renderD*"))
+        probes = []
+        if args.render_node:
+            probes.append(("egl-headless", args.render_node))
+        else:
+            for candidate in sorted(Path("/dev/dri").glob("renderD*")):
+                if os.access(candidate, os.R_OK | os.W_OK):
+                    probes.append(("egl-headless", candidate))
+            # Some QEMU/driver combinations (e.g. egl-headless segfaulting on
+            # teardown, or NVIDIA refusing headless EGL) need a backend backed
+            # by an existing desktop session instead.
+            if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+                probes += [("gtk-gl", None), ("sdl-gl", None)]
+        gl_display = None
         node = None
         with (state / "graphics-preflight.log").open("w") as preflight:
-            for candidate in ([args.render_node] if args.render_node else nodes):
-                if not os.access(candidate, os.R_OK | os.W_OK):
-                    continue
+            for mode, candidate in probes:
+                probe_command = [sys.executable, str(ROOT / "tests/qemu-preflight.py")]
+                if mode == "egl-headless":
+                    probe_command += ["--render-node", str(candidate)]
+                else:
+                    probe_command += ["--gl-display", mode]
                 result = subprocess.run(
-                    [sys.executable, str(ROOT / "tests/qemu-preflight.py"), "--render-node", str(candidate)],
-                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+                    probe_command, text=True, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, timeout=30,
                 )
-                preflight.write(f"{candidate}: exit {result.returncode}\n{result.stdout}\n")
+                label = f"{mode}:{candidate}" if candidate else mode
+                preflight.write(f"{label}: exit {result.returncode}\n{result.stdout}\n")
                 if result.returncode == 0:
-                    node = candidate
+                    gl_display, node = mode, candidate
                     break
-        if node is None:
-            parser.error(f"No working EGL render node; inspect {state}/graphics-preflight.log")
-        print(f"Verified graphics device: {node}", flush=True)
-        command += ["-display", f"egl-headless,rendernode={node}", "-device", "virtio-vga-gl"]
+        if gl_display is None:
+            parser.error(f"No working EGL/virgl display; inspect {state}/graphics-preflight.log")
+        if gl_display == "egl-headless":
+            print(f"Verified graphics device: {node}", flush=True)
+            command += ["-display", f"egl-headless,rendernode={node}", "-device", "virtio-vga-gl"]
+        else:
+            display = "gtk,gl=on" if gl_display == "gtk-gl" else "sdl,gl=on"
+            print(f"Verified graphics display: {display}", flush=True)
+            command += ["-display", display, "-device", "virtio-vga-gl"]
     else:
         command += ["-display", "none", "-device", "virtio-vga"]
     if not args.bios:
