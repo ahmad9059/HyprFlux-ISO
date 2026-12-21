@@ -41,10 +41,18 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm
-          pacman -S --noconfirm --needed archiso grub git python gnupg gum
+          pacman -S --noconfirm --needed archiso grub git python gnupg gum \
+            base-devel curl unzip ca-certificates
 
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Fetch AUR-only binary packages for offline cache
+        run: |
+          id builder >/dev/null 2>&1 || useradd -m builder
+          install -d -o builder -g builder airootfs/opt/hyprflux/aur-packages
+          runuser -u builder -- env HOME=/home/builder \
+            bash scripts/fetch-aur-packages.sh airootfs/opt/hyprflux/aur-packages
 
       - name: Shell syntax and boot-contract checks
         run: |
@@ -65,6 +73,7 @@ jobs:
         env:
           ISO_SIGNING_PRIVATE_KEY: ${{ secrets.ISO_SIGNING_PRIVATE_KEY }}
           HYPRFLUX_SIGNING_PASSPHRASE: ${{ secrets.ISO_SIGNING_PASSPHRASE }}
+          HYPRFLUX_CACHE_LIMIT_MIB: '6144'
         run: |
           if [[ -n "$HYPRFLUX_SIGNING_KEY" ]]; then
             [[ -n "$ISO_SIGNING_PRIVATE_KEY" ]] || { echo 'Signing fingerprint is set but private key secret is missing.'; exit 1; }
@@ -152,6 +161,7 @@ jobs:
             - NVIDIA GPU auto-detection and driver installation
             - Both UEFI and Legacy BIOS boot support
             - Automatic or manual disk partitioning
+            - Fully offline installation with bundled packages and desktop assets
             - PipeWire audio stack
             - Zsh with Oh My Zsh
             - 20+ pre-configured applications
@@ -166,8 +176,8 @@ jobs:
 
             - 64-bit x86 processor
             - 4GB+ RAM (8GB recommended)
-            - Desktop: 26 GiB+ disk; Full: 33 GiB+, plus any swap
-            - Internet connection during installation
+            - Full profile: 33 GiB+ disk, plus any swap
+            - No internet connection required during installation
           files: |
             artifacts/**/*.iso
             artifacts/**/*.sha256

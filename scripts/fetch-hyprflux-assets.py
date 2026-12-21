@@ -45,6 +45,12 @@ CHAOTIC_KEY_URL = (
     "https://keyserver.ubuntu.com/pks/lookup?"
     "op=get&search=0x3056513887B78AEB"
 )
+CHAOTIC_KEYRING_URLS = (
+    "https://geo-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst",
+    "https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst",
+)
+HYPRFLUX_REPO = "https://github.com/ahmad9059/HyprFlux.git"
+HYPRFLUX_REF = "74735688a2703a717694518b5699e79991c33a74"
 
 
 def git(*args, check=True, **kwargs):
@@ -133,6 +139,81 @@ def fetch_chaotic_key(dest):
     return False
 
 
+def fetch_chaotic_keyrings(destination):
+    target = destination / "chaotic-keyrings"
+    if (target / "chaotic.gpg").is_file() and (target / "chaotic-trusted").is_file():
+        print("==> Reusing cached Chaotic-AUR packager keyrings")
+        return True
+    package = destination / ".chaotic-keyring.pkg.tar.zst"
+    for url in CHAOTIC_KEYRING_URLS:
+        for attempt in range(1, 4):
+            data = fetch(url, timeout=60)
+            if data and len(data) > 1000:
+                package.write_bytes(data)
+                extract = destination / ".chaotic-keyring-extract"
+                if extract.exists():
+                    subprocess.run(["rm", "-rf", str(extract)], check=False)
+                extract.mkdir(parents=True)
+                result = subprocess.run(
+                    ["tar", "--zstd", "-xf", str(package), "-C", str(extract),
+                     "usr/share/pacman/keyrings"], timeout=120,
+                )
+                package.unlink(missing_ok=True)
+                src = extract / "usr/share/pacman/keyrings"
+                if result.returncode == 0 and (src / "chaotic.gpg").is_file():
+                    target.mkdir(parents=True, exist_ok=True)
+                    for item in ("chaotic.gpg", "chaotic-trusted", "chaotic-revoked"):
+                        if (src / item).is_file():
+                            (target / item).write_bytes((src / item).read_bytes())
+                    subprocess.run(["rm", "-rf", str(extract)], check=False)
+                    print("==> Cached Chaotic-AUR packager keyrings")
+                    return True
+                subprocess.run(["rm", "-rf", str(extract)], check=False)
+            print(f"WARNING: Chaotic keyring attempt {attempt}/3 failed for {url}")
+            time.sleep(3)
+    return False
+
+
+def fetch_hyprflux_source(destination):
+    target = destination / "hyprflux-src"
+    if (target / ".git").is_dir():
+        head = subprocess.run(
+            ["git", "-C", str(target), "rev-parse", "HEAD"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        ).stdout.strip()
+        if head == HYPRFLUX_REF:
+            print("==> Reusing cached pinned HyprFlux source")
+            return True
+    print("==> Caching pinned HyprFlux source...")
+    with tempfile.TemporaryDirectory(prefix="hyprflux-src-cache-") as temp_raw:
+        temp = Path(temp_raw) / "repo"
+        subprocess.run(["git", "init", "-q", str(temp)], check=True)
+        subprocess.run(["git", "-C", str(temp), "remote", "add", "origin", HYPRFLUX_REPO], check=True)
+        for attempt in range(1, 4):
+            fetched = subprocess.run(
+                ["git", "-C", str(temp), "fetch", "--depth=1", "origin", HYPRFLUX_REF],
+                timeout=300,
+            )
+            if fetched.returncode == 0:
+                break
+            print(f"WARNING: HyprFlux source fetch attempt {attempt}/3 failed")
+            time.sleep(3)
+        else:
+            return False
+        subprocess.run(["git", "-C", str(temp), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
+        head = subprocess.run(
+            ["git", "-C", str(temp), "rev-parse", "HEAD"],
+            stdout=subprocess.PIPE, text=True, check=True,
+        ).stdout.strip()
+        if head != HYPRFLUX_REF:
+            return False
+        if target.exists():
+            subprocess.run(["rm", "-rf", str(target)], check=True)
+        subprocess.run(["mv", str(temp), str(target)], check=True)
+    print("==> Cached pinned HyprFlux source")
+    return True
+
+
 def valid_image(data):
     if len(data) < 16:
         return False
@@ -192,15 +273,20 @@ def main():
                                else plugin_name + ".zsh"):
                 oh_my_zsh_ok = False
     key_ok = fetch_chaotic_key(destination)
+    keyrings_ok = fetch_chaotic_keyrings(destination)
+    source_ok = fetch_hyprflux_source(destination)
     icons_dir = destination / "icons"
     icons_dir.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=6) as pool:
         results = list(pool.map(lambda e: icon_worker(icons_dir, e), WEBAPPS))
     ok = sum(1 for _, success, _ in results if success)
     print(f"==> Cached {repo_ok}/{len(REPOS)} repositories, oh-my-zsh={'yes' if oh_my_zsh_ok else 'no'}, "
-          f"Chaotic key={'yes' if key_ok else 'no'}, and {ok}/{len(WEBAPPS)} webapp icons.")
+          f"Chaotic key={'yes' if key_ok else 'no'}, keyrings={'yes' if keyrings_ok else 'no'}, "
+          f"HyprFlux src={'yes' if source_ok else 'no'}, and {ok}/{len(WEBAPPS)} webapp icons.")
     if repo_ok != len(REPOS):
         raise SystemExit(1)
+    if not (oh_my_zsh_ok and key_ok and keyrings_ok and source_ok):
+        raise SystemExit(3)
     missing = [icon for icon, success, _ in results if not success]
     if missing:
         print("WARNING: icons unavailable at build time: " + ", ".join(missing))

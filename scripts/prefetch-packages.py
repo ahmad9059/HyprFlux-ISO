@@ -44,7 +44,9 @@ FULL_BUNDLE_CANDIDATES = (
     "ttf-fantasque-nerd", "ttf-jetbrains-mono", "ttf-victor-mono",
     "mercurial", "zsh-completions", "archlinux-keyring", "findutils",
     "cmake", "meson", "ninja", "scdoc", "rust", "dav1d", "catch2",
-    "qt6-wayland", "libtorrent-rasterbar", "electron",
+    "qt6-wayland", "libtorrent", "electron", "awww",
+    "gtk-engines", "gtk-engine-murrine", "qt6-multimedia",
+    "libayatana-appindicator", "libayatana-indicator",
 )
 
 # AUR-named packages available as prebuilt binaries in Chaotic-AUR.
@@ -100,7 +102,7 @@ def run(config, dbpath, cachedir, logfile, *args, timeout=1800):
         return subprocess.CompletedProcess(command, 124)
 
 
-def setup_isolated_keyring(gpgdir, temp, local_key=None):
+def setup_isolated_keyring(gpgdir, temp, local_key=None, local_keyrings=None):
     subprocess.run(
         ["pacman-key", "--gpgdir", str(gpgdir), "--init"],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
@@ -151,8 +153,16 @@ def setup_isolated_keyring(gpgdir, temp, local_key=None):
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
         )
     # Chaotic packages are signed by packager keys (e.g. TNE) bundled in the
-    # chaotic-keyring package. Extract that keyring and populate it so package
-    # downloads pass signature verification.
+    # chaotic-keyring package. Prefer the keyrings already cached in assets;
+    # otherwise download/extract the keyring package.
+    if local_keyrings is not None and (local_keyrings / "chaotic.gpg").is_file():
+        if subprocess.run(
+            ["pacman-key", "--gpgdir", str(gpgdir), "--populate-from", str(local_keyrings),
+             "--populate", "chaotic"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
+        ).returncode != 0:
+            return False
+        return True
     keyring_pkg = temp / "chaotic-keyring.pkg.tar.zst"
     fetched = False
     for url in (
@@ -221,8 +231,11 @@ def main():
             text = text.replace("[options]\n", "[options]\n" + options, 1)
         chaotic = False
         try:
-            local_key = args.root / "airootfs/opt/hyprflux/assets/chaotic-key.asc"
-            chaotic = setup_isolated_keyring(gpgdir, temp, local_key=local_key)
+            assets = args.root / "airootfs/opt/hyprflux/assets"
+            chaotic = setup_isolated_keyring(
+                gpgdir, temp, local_key=assets / "chaotic-key.asc",
+                local_keyrings=assets / "chaotic-keyrings",
+            )
         except (OSError, subprocess.SubprocessError) as error:
             print(f"Chaotic-AUR key setup unavailable: {error}")
         if chaotic:

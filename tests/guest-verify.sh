@@ -48,6 +48,23 @@ assert_installer_cleanup() {
     echo 'Installer cleanup verified; systemctl is ELF.'
 }
 assert_installer_cleanup /
+# Offline installs must restore the online repository configuration, including
+# Chaotic-AUR, without leaving the temporary offline config behind.
+if grep -q '\[hyprflux-offline\]' /etc/pacman.conf \
+    || [[ -e /etc/pacman.conf.hyprflux-online ]]; then
+    echo 'ERROR: offline pacman configuration was not restored/removed'
+    exit 1
+fi
+grep -Eq '^\[chaotic-aur\]' /etc/pacman.conf || {
+    echo 'ERROR: Chaotic-AUR repository was not restored in /etc/pacman.conf'
+    exit 1
+}
+[[ -s /etc/pacman.d/chaotic-mirrorlist ]] || {
+    echo 'ERROR: Chaotic-AUR mirrorlist missing after offline install'
+    exit 1
+}
+pacman -Q chaotic-keyring chaotic-mirrorlist >/dev/null
+echo 'HYPRFLUX_PACMAN_CONFIG_PASS'
 systemctl is-active dbus.service
 python - <<'DBUS_POLICIES'
 from pathlib import Path

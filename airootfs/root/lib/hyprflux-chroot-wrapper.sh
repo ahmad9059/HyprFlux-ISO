@@ -203,6 +203,25 @@ DBUS_VALIDATE_EOF
 }
 
 configure_chaotic_aur() {
+    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
+        echo "==> Offline ISO package cache active; using local repository."
+        # Prepare the target's Chaotic-AUR keyring and mirrorlist from the
+        # offline repository packages. The installer restores the online
+        # pacman configuration after this wrapper and re-adds [chaotic-aur] so
+        # future updates keep using prebuilt binaries instead of compiling AUR.
+        pacman-key --init >/dev/null 2>&1 || true
+        pacman-key --populate archlinux >/dev/null 2>&1 || true
+        if [[ -d /opt/hyprflux/assets/chaotic-keyrings ]]; then
+            pacman-key --populate-from /opt/hyprflux/assets/chaotic-keyrings \
+                --populate chaotic >/dev/null 2>&1 || true
+        fi
+        pacman_retry -Sy --noconfirm || return 1
+        pacman_retry -S --needed --noconfirm chaotic-keyring chaotic-mirrorlist >/dev/null 2>&1 \
+            || { echo '[ERROR] Could not install cached Chaotic-AUR keyring/mirrorlist packages.'; return 1; }
+        pacman-key --populate archlinux >/dev/null 2>&1 || true
+        pacman-key --populate chaotic >/dev/null 2>&1 || return 1
+        return 0
+    fi
     grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf \
         && [[ -f /etc/pacman.d/chaotic-mirrorlist ]] && return 0
     echo "==> Enabling Chaotic-AUR binary repository..."
@@ -382,6 +401,11 @@ for mirror in \
         || printf 'Server = %s\n' "$mirror" >> /etc/pacman.d/mirrorlist
 done
 RETRY_MIRRORLIST=/etc/pacman.d/mirrorlist
+OFFLINE_CACHE=false
+if grep -Eq '^[[:space:]]*\[hyprflux-offline\]' /etc/pacman.conf \
+    && { [[ -s /var/cache/pacman/pkg/hyprflux-offline.db ]] || [[ -s /var/cache/pacman/pkg/hyprflux-offline.db.tar.gz ]]; }; then
+    OFFLINE_CACHE=true
+fi
 if configure_chaotic_aur; then
     :
 else
@@ -507,6 +531,16 @@ chmod +x "${INSTALL_SCRIPTS}/zsh.sh" 2>/dev/null || true
 echo '[A0] Using official repositories + direct AUR helper setup (A3).'
 echo '    Optional Chaotic-AUR repository bootstrap is not required by ISO profiles.'
 
+# Upstream Global_functions enables `set -e`, which aborts whole component
+# scripts on a single optional package/network failure. Remove it so failures
+# are reported and processing continues; the wrapper validates the final state.
+if [[ -f "${INSTALL_SCRIPTS}/Global_functions.sh" ]]; then
+    sed -i '/^[[:space:]]*set -e[[:space:]]*$/d' "${INSTALL_SCRIPTS}/Global_functions.sh"
+    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
+        sed -i 's|^ISAUR=.*|ISAUR="sudo pacman"|' "${INSTALL_SCRIPTS}/Global_functions.sh"
+    fi
+fi
+
 # A1: Base packages
 echo "[A1] Installing base packages..."
 run_as_user "${INSTALL_SCRIPTS}/00-base.sh"
@@ -520,21 +554,31 @@ echo "[A3] Installing yay AUR helper..."
 if ! command -v yay >/dev/null; then
     pacman_retry -S --needed --noconfirm yay-bin >/dev/null 2>&1 || true
 fi
-if ! command -v yay >/dev/null; then run_as_user "${INSTALL_SCRIPTS}/yay.sh"; fi
+if ! command -v yay >/dev/null; then
+    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
+        echo "    [OK] Offline cache active; pacman will install cached packages directly."
+    else
+        run_as_user "${INSTALL_SCRIPTS}/yay.sh"
+    fi
+fi
 
 # Verify yay was installed and is in PATH
 if ! command -v yay &>/dev/null && ! su - "${TARGET_USER}" -s /bin/bash -c "command -v yay" &>/dev/null; then
-    echo "    [WARN] yay not found in PATH after installation, retrying from AUR..."
-    # NOTE: yay-bin is AUR-only — `pacman -S yay-bin` can never succeed.
-    # Clone the PKGBUILD and makepkg as the target user (sudo is passwordless
-    # here via the Phase-0 sudoers drop-in).
-    su - "${TARGET_USER}" -s /bin/bash -c "
-        cd /tmp || exit 1
-        rm -rf yay-bin
-        git clone --depth=1 https://aur.archlinux.org/yay-bin.git yay-bin 2>/dev/null || exit 1
-        cd yay-bin || exit 1
-        makepkg -si --noconfirm 2>/dev/null
-    " || echo "    [WARN] yay fallback build failed (AUR packages will not install)"
+    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
+        echo "    [OK] Offline cache active; using pacman directly (no AUR helper needed)."
+    else
+        echo "    [WARN] yay not found in PATH after installation, retrying from AUR..."
+        # NOTE: yay-bin is AUR-only — `pacman -S yay-bin` can never succeed.
+        # Clone the PKGBUILD and makepkg as the target user (sudo is passwordless
+        # here via the Phase-0 sudoers drop-in).
+        su - "${TARGET_USER}" -s /bin/bash -c "
+            cd /tmp || exit 1
+            rm -rf yay-bin
+            git clone --depth=1 https://aur.archlinux.org/yay-bin.git yay-bin 2>/dev/null || exit 1
+            cd yay-bin || exit 1
+            makepkg -si --noconfirm 2>/dev/null
+        " || echo "    [WARN] yay fallback build failed (AUR packages will not install)"
+    fi
 fi
 
 # Ensure yay is in the user's PATH by creating a symlink if needed
@@ -745,9 +789,32 @@ if [[ -d "${HYPRFLUX_DIR}/modules" ]]; then
             module_script="/tmp/hyprflux-${module_name}"
             cp "$module" "$module_script"
             if [[ "$module_name" == 03-neovim.sh ]]; then
-                sed -i "s|nvim --headless -c 'qa'|timeout 30 nvim --headless -c 'qa'|; s|nvim --headless -c 'Lazy sync' -c 'qa'|timeout 60 nvim --headless -c 'Lazy sync' -c 'qa'|" "$module_script"
+                python3 - "$module_script" <<'PATCH_NVIM_EOF'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+patched = []
+for line in path.read_text().splitlines(keepends=True):
+    if 'nvim --headless' in line:
+        indent = line[:len(line) - len(line.lstrip())]
+        line = indent + '# chroot: nvim plugin bootstrap deferred to first launch\n'
+    patched.append(line)
+path.write_text("".join(patched))
+PATCH_NVIM_EOF
             else
-                sed -i 's#"$_tpm_dir/bin/install_plugins"#timeout 60 "$_tpm_dir/bin/install_plugins" || true#' "$module_script"
+                python3 - "$module_script" <<'PATCH_TMUX_EOF'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines(keepends=True)
+patched = []
+for line in lines:
+    if line.strip() == '"$_tpm_dir/bin/install_plugins"':
+        line = line.replace('"$_tpm_dir/bin/install_plugins"',
+                            'true  # chroot: tmux plugins deferred')
+    patched.append(line)
+path.write_text("".join(patched))
+PATCH_TMUX_EOF
             fi
         fi
         

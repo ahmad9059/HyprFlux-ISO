@@ -4,11 +4,11 @@
   <img src="https://raw.githubusercontent.com/ahmad9059/HyprFlux/main/review/HyprFlux.svg" alt="HyprFlux" width="720" />
 </p>
 
-HyprFlux ISO is a custom Arch Linux live ISO that boots into a branded text-based installer and provisions a HyprFlux desktop system on real hardware or in a virtual machine. It is built on top of `archiso`, targets `x86_64`, supports both UEFI and legacy BIOS boot, and is designed for online installation where the HyprFlux stack is cloned and installed from upstream repositories during the install process.
+HyprFlux ISO is a custom Arch Linux live ISO that boots into a branded text-based installer and provisions a HyprFlux desktop system on real hardware or in a virtual machine. It is built on top of `archiso`, targets `x86_64`, supports both UEFI and legacy BIOS boot, and is designed for fully offline installation: the ISO embeds a complete pacman repository, pinned HyprFlux source, wallpapers, icons, git assets and AUR-only binary packages. Internet is only needed for later system updates after installation.
 
 The project focuses on three goals:
 
-- provide a clean, repeatable Arch-based installation experience for HyprFlux
+- provide a clean, repeatable, offline-capable Arch-based installation experience for HyprFlux
 - preserve a minimal and maintainable ISO build profile
 - automate image production and validation through local testing and GitHub Actions
 
@@ -38,9 +38,9 @@ The flow is:
 5. Partition and mount the target disk
 6. Install the base Arch system with `pacstrap`
 7. Configure timezone, locale, users, networking, and GRUB in the target system
-8. Clone a pinned HyprFlux release revision into the target user's home directory
-9. Install the selected application profile, dotfiles, themes, and services inside chroot
-10. Verify GRUB, initramfs, services, and fallback boot artifacts
+8. Use the bundled pinned HyprFlux source revision (or clone it online only when no cached source exists)
+9. Install packages, dotfiles, themes, and services inside chroot from the ISO's offline repository and cached assets
+10. Restore the target's online arch repositories and Chaotic-AUR configuration for future updates, then verify GRUB, initramfs, services, and fallback boot artifacts
 11. Reboot into the installed HyprFlux desktop
 
 Only desktop-session settings are deferred to first login. Failed optional
@@ -52,7 +52,8 @@ for manual recovery; first login never silently compiles software or requests su
 The installer no longer prompts for a profile. **Full** is the fixed default: the
 configured Hyprland, Waybar, Rofi, browsers, file manager, audio, networking,
 fonts and desktop tools, plus the upstream editor, chat, AI, media and extended
-font collections. Extra downloads and AUR builds take longer.
+font collections. Packages and desktop assets install from the ISO's embedded
+offline cache without internet access.
 
 Required desktop components are installed before optional applications, and the
 installation fails if critical desktop validation fails. `/etc/hyprflux-install-profile`
@@ -64,10 +65,10 @@ current verification limits.
 - `x86_64` Arch Linux live ISO based on `archiso`
 - UEFI boot support through GRUB
 - legacy BIOS boot support through Syslinux
-- online installation model with GitHub-based repository cloning at install time
+- fully offline installation with an embedded pacman repository, cached HyprFlux source, wallpapers, icons, plugin git mirrors and AUR binary packages
 - custom TUI installer with HyprFlux branding, centered layout, and progress log view
 - automatic and manual disk partitioning paths
-- NetworkManager-based network setup in the live environment
+- NetworkManager-based network setup in the live environment (optional during installation)
 - root auto-login on `tty1` to launch the installer immediately
 - QEMU test launcher for UEFI and BIOS validation
 - GitHub Actions workflow for automated build and artifact publishing
@@ -148,11 +149,12 @@ The live environment is intentionally minimal and task-focused.
 
 Local builds are expected to run on Arch Linux or an Arch-compatible environment with the required tooling installed.
 
-Minimum host requirements:
+Minimum host requirements for a native `build.sh` run:
 
-- `archiso`
-- `grub`
-- `git`
+- `archiso` and `pacman` (for `repo-add`)
+- `python3`, `git`, `curl`, `gnupg`
+- base-devel/makepkg on a non-root user if AUR packages must be built
+- a populated pacman package cache via `HYPRFLUX_PACKAGE_CACHE`
 - root privileges for `mkarchiso`
 
 Recommended packages for local testing:
@@ -162,25 +164,36 @@ Recommended packages for local testing:
 
 ## Building the ISO
 
-Build locally from the repository root:
+Preferred isolated build (Docker must already be usable; host packages are not modified):
 
 ```bash
-sudo bash build.sh
+bash scripts/build-container.sh
+```
+
+The container always uses its persistent package cache, prefetches the full live/base/desktop/full/Chaotic-AUR package set, builds missing AUR-only binary packages into `airootfs/opt/hyprflux/aur-packages/`, generates the local `[hyprflux-offline]` repository and fails if required packages are missing.
+
+Native build equivalent (also requires a populated package cache and cached AUR packages):
+
+```bash
+sudo env HYPRFLUX_PACKAGE_CACHE=/var/cache/pacman/pkg \
+  bash build.sh
 ```
 
 What `build.sh` does:
 
-- verifies root access
-- checks that `mkarchiso` is installed
-- removes previous `work/` and `out/` artifacts
-- runs `mkarchiso -v -w work -o out .`
-- writes a `.sha256` file for the generated ISO
+- verifies root access, `mkarchiso` and a populated `HYPRFLUX_PACKAGE_CACHE`
+- stages a temporary profile and embeds the signed package cache plus locally built AUR packages
+- generates `hyprflux-offline.db.tar.gz` with `repo-add --include-sigs`
+- validates required offline packages before building
+- runs `mkarchiso -v -w work -o out/build-... <staged profile>`
+- writes a `.sha256` sidecar and optional signature for the generated ISO
 - optionally removes the `work/` directory after a successful build
 
-Build output is written to:
+Build output is written to a unique directory:
 
-- `out/*.iso`
-- `out/*.iso.sha256`
+- `out/build-*/hyprflux-*.iso`
+- `out/build-*/hyprflux-*.iso.sha256`
+- `out/build-*/package-cache-manifest.json`
 
 ## Testing in QEMU
 
@@ -247,8 +260,9 @@ The project includes a GitHub Actions workflow at `.github/workflows/build-iso.y
 The workflow:
 
 - runs inside an `archlinux:latest` container
-- installs `archiso`, `grub`, and `git`
-- builds the ISO with `mkarchiso`
+- installs `archiso`, `grub`, `git`, `base-devel` and build dependencies
+- fetches/builds AUR-only binary packages so the offline cache is complete
+- builds the ISO with the bundled offline package repository
 - uploads the ISO and checksum as workflow artifacts
 - creates a GitHub release for version tags matching `v*`
 
@@ -349,9 +363,10 @@ Review the `mkarchiso` output and confirm:
 Always rebuild from a clean state when changing boot assets:
 
 ```bash
-sudo rm -rf work out
-sudo bash build.sh
+bash scripts/build-container.sh
 ```
+
+For a native build, set `HYPRFLUX_PACKAGE_CACHE` as shown above. Prior candidate ISOs in `out/build-*/` are preserved.
 
 ### QEMU UEFI boot shows extra firmware text
 

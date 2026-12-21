@@ -37,25 +37,33 @@ Build without modifying host packages (Docker must already be usable):
 bash scripts/build-container.sh
 ```
 
-This caches build tools and downloaded packages. The privileged container is
-required by archiso; it mounts only this project and a dedicated package-cache
-volume. It invokes `build.sh`, which clears the project's previous `work/` tree
-but preserves existing ISOs. Each build writes to a unique `out/build-*/`
-directory. Test disks and logs under `.qemu-tests/` are preserved.
-Both QEMU launchers discover completed images in `out/` and one directory level
-below it. Automatic selection requires a `.sha256` sidecar so it skips partial
-builds; an explicit ISO path remains supported. Discovery does not itself verify
-the checksum contents.
+This caches build tools and downloaded packages in a persistent Docker volume.
+The privileged container is required by archiso; it mounts only this project and
+that dedicated package-cache volume. It prefetches the complete live/base/desktop/
+full/Chaotic-AUR package set, builds missing AUR-only binaries into
+`airootfs/opt/hyprflux/aur-packages/`, invokes `build.sh`, and embeds the offline
+repository in the ISO. `build.sh` clears the project's previous `work/` tree but
+preserves existing ISOs. Each build writes to a unique `out/build-*/` directory.
+Test disks and logs under `.qemu-tests/` are preserved. Both QEMU launchers
+discover completed images in `out/` and one directory level below it. Automatic
+selection requires a `.sha256` sidecar so it skips partial builds; an explicit ISO
+path remains supported. Discovery does not itself verify the checksum contents.
 
-### Optional package cache inside the ISO
+### Embedded offline package cache
+
+Every HyprFlux ISO must embed the offline package repository. `build.sh` refuses
+to run without `HYPRFLUX_PACKAGE_CACHE`; `scripts/build-container.sh` always
+supplies its persistent cache (the `--with-package-cache` argument remains
+accepted for compatibility).
 
 ```bash
-# Use signed package pairs already in the container's persistent build cache:
-bash scripts/build-container.sh --with-package-cache
+# Preferred isolated build (always includes complete offline cache):
+bash scripts/build-container.sh
 
-# Or use a populated cache on an Arch build host (up to 2 GiB by default):
+# Native Arch build host (cache must already be populated):
+bash scripts/fetch-aur-packages.sh   # normal user with base-devel/makepkg
 sudo env HYPRFLUX_PACKAGE_CACHE=/var/cache/pacman/pkg \
-  HYPRFLUX_CACHE_LIMIT_MIB=2048 bash build.sh
+  HYPRFLUX_CACHE_LIMIT_MIB=6144 bash build.sh
 ```
 
 The cache is staged in a temporary profile; no binary packages are added to the
@@ -63,35 +71,41 @@ source tree. Fresh repository metadata is fetched into an isolated build-only
 database; the native host's installed/sync databases are not changed. Old or
 unavailable versions and foreign architectures are excluded; base/Desktop
 packages take priority, with at most one cached version per name/architecture.
-Archives require a detached signature, are bounded by the size
-limit, and receive a SHA256 integrity manifest. This packages existing cache
-contents; it does not download a complete desktop bundle or promise that cached
-versions match the repositories on installation day. An empty/unsigned cache
-fails the opt-in build explicitly rather than silently producing an unseeded ISO.
+Signed archives and signatures are bounded by the size limit and receive a
+SHA256 integrity manifest. Locally built AUR-only binary packages (64gram,
+localsend-bin, openai-codex-bin, opencode-bin, tuxedo-bin, ttf-victor-mono,
+yay-bin) are copied from `airootfs/opt/hyprflux/aur-packages/`. `repo-add
+--include-sigs` builds `hyprflux-offline.db.tar.gz` inside the ISO cache, and
+the build fails if any required package is missing.
 
-Before pacstrap, the installer verifies and copies this seed directly to the
-target disk's pacman cache (not live RAM), preserving existing downloads and at
-least 2 GiB free space. Upstream HyprFlux package transactions reuse that same
-standard cache. Pacman still selects repository versions and verifies package
-signatures; stale or missing packages download normally. Corrupt cache manifests
-or unavailable cache media cause a logged warning and normal online fallback.
-Internet remains required for repositories, updates, Git clones and AUR builds.
-Performance depends on cache freshness; no new speed claim is made without a
-matching installed-desktop test.
+The installer detects `/opt/hyprflux/package-cache/hyprflux-offline.db`, switches
+live and target pacman to `[hyprflux-offline]` (`file://` local repository), seeds
+the target cache directly (not live RAM) preserving existing downloads and 2 GiB
+free space, installs archlinux-keyring plus cached Chaotic-AUR keyring/mirrorlist
+packages, and runs all base/HyprFlux transactions without network access. The
+chroot wrapper patches upstream AUR installs to use `sudo pacman`, stages cached
+HyprFlux source, wallpapers, icons, oh-my-zsh and nvim/tmux git mirrors, and skips
+network plugin bootstrap. After a successful wrapper run the installer restores
+the original online `/etc/pacman.conf` (core/extra/multilib) and re-adds
+`[chaotic-aur]` using the installed mirrorlist, so future updates work online
+without compiling Waybar/wlogout from source.
 
-Transfer counts/bytes and elapsed seeding time are stored in the target's
-`/var/log/hyprflux-installer/package-cache-seed.json`. Base/desktop elapsed time
-and interface receive-byte deltas are in `performance.tsv`. Receive counters
-include DNS, Git, NTP and other guest traffic; seeded bytes are **not** asserted
-to equal network bytes saved. Use matching-profile A/B runs before claiming a
-speedup.
+No external network is required during installation. Tests can prove this with
+`--offline` (QEMU user networking restricted); the installer records elapsed
+time and receive-byte deltas in the target's
+`/var/log/hyprflux-installer/performance.tsv`, and the seed report
+`package-cache-seed.json`. A typical full offline install processes ~969 cache
+pairs (~3.7 GiB) and reports zero network bytes during base/desktop stages.
+Corrupt/missing cache media still logs warnings and falls back to online
+repositories only when available; normal package signature validation remains
+enabled for official/Chaotic packages.
 
 ### Compression investigation
 
 The default recipe remains xz. An explicit experimental recipe is available:
 
 ```bash
-HYPRFLUX_COMPRESSION=zstd bash scripts/build-container.sh --with-package-cache
+HYPRFLUX_COMPRESSION=zstd bash scripts/build-container.sh
 ```
 
 This uses SquashFS zstd level 15 and live-initramfs zstd level 3. CI's manual
@@ -168,29 +182,29 @@ AHCI path boots correctly. Serial tests disable Plymouth to avoid input capture.
 
 ## Full installation and real desktop boot
 
-New disposable installs default to `--profile desktop`. Use `--profile full`
-to exercise the extended application bundle. Both profiles require desktop
-essentials, including Waybar and wlogout, before optional application batches.
-The chosen profile is stored in each run's `machine.json`.
+New disposable installs use the fixed `full` profile (the installer no longer
+prompts for a profile). Desktop essentials, including binary Waybar and wlogout
+packages, are installed before optional application batches. The selected profile
+is stored in each run's `machine.json`.
 The guest also checks `/etc/hyprflux-install-profile` and prints the installed
 profile plus the recorded missing-application list. For Full acceptance, inspect
 component warnings and package logs as well: an empty missing-AUR list does not
 prove that every optional repository application installed successfully.
 
-To avoid downloading the same signed packages for every disposable install,
-optionally seed from an existing pacman package cache:
+To seed an additional external pacman cache for the legacy hot-loaded test path,
+optionally use:
 
 ```bash
 python3 tests/qemu-smoke.py --install --embedded --package-cache /path/to/pacman/pkg path/to.iso
 ```
 
-The cache is a separate **read-only** 9p share, not part of the frozen installer
-source. The driver copies archives/signatures into the disposable target cache
-without overwriting existing files; partial downloads and symlinks are ignored.
-Normal pacman version selection and signature validation remain enabled. Missing
-or newer packages still download normally. The shared host cache is never
-written by the guest. This is a warm-cache performance test, not evidence of a
-fresh-network download path. The option also works with `--resume`.
+This harness option is a separate **read-only** 9p share, not part of the frozen
+installer source. The driver copies archives/signatures into the disposable
+target cache without overwriting existing files; partial downloads and symlinks
+are ignored. Normal pacman version selection and signature validation remain
+enabled. The production ISO already embeds its own offline repository, so this
+extra seed is only for warm-cache/harness experiments; the shared host cache is
+never written by the guest. The option also works with `--resume`.
 
 To exercise the manual-partition path against real disposable block devices:
 
@@ -279,9 +293,10 @@ without repartitioning or downloading the base system again:
 python3 tests/qemu-smoke.py --resume .qemu-tests/uefi-<run> path/to.iso
 ```
 
-Resume retains the recorded profile (old runs without profile metadata use Full).
-To explicitly change the resumed integration to Desktop, add `--profile desktop`.
-This does not uninstall packages already present from a previous Full attempt.
+Resume retains the recorded metadata (old runs without profile metadata use
+Full). The installer now fixes the application profile to Full; the legacy
+`--profile` flag cannot change already-installed packages and does not select a
+Desktop profile.
 
 Resume validates the test disk's release marker and test user. It preserves
 partitions, installed packages, package cache, prior console logs and source
@@ -349,12 +364,11 @@ Its log text is synthetic, clearly labelled as a preview;
 it does not partition or install anything and does not certify the embedded ISO.
 
 The installer does not prompt for locale: it defaults to `en_US.UTF-8`, which
-users may change after installation. Automated installs exercise each application
-profile menu choice and check target locale generation/configuration.
+users may change after installation. Automated installs check target locale
+generation/configuration.
 
-For this workspace, `.qemu-tests` links to
-`/drive-data/HyprFlux-ISO/qemu-tests`, keeping disposable disks and evidence on the
-larger filesystem without changing the harness's state-directory safety checks.
+Disposable test disks and evidence stay under the ignored `.qemu-tests/`
+directory without changing the harness's state-directory safety checks.
 
 Additional fault/UX cases:
 
@@ -377,18 +391,29 @@ installed desktop passed acceptance. Installed tests record their network mode.
 # deliberately too-small ext4 target without touching a host disk:
 python3 tests/qemu-smoke.py --offline --memory 4096 path/to.iso
 
-# Minimum advertised RAM, no NTP service, real SDDM password login on reboot:
+# Full embedded installation with guest network disabled (proves offline ISO):
+python3 tests/qemu-smoke.py --install --embedded --offline path/to.iso
+python3 tests/qemu-smoke.py --boot .qemu-tests/uefi-NEW --3d --offline
+
+# Minimum advertised RAM, no NTP service, swap, real SDDM password login:
 python3 tests/qemu-smoke.py --install --embedded --memory 4096 --no-ntp \
   --password-login --swap 4 path/to.iso
 python3 tests/qemu-smoke.py --boot .qemu-tests/uefi-NEW --3d
 ```
 
+`--offline` passes QEMU `restrict=on` so the guest has no external network,
+masks live time sync, and requires the ISO's embedded offline cache in the
+install fixture. The offline install verifier accepts `hyprflux.offline=1` and
+checks the cache database/seed/package transactions still succeed with zero
+network bytes. `--firmware-boot`, live `--offline` smoke and installed offline
+boot remain separate evidence gates.
+
 The install fixture acknowledges the host-provided VM clock but does not bypass
 the real signing-key preflight. Production asks for explicit date/time
 confirmation when NTP is unavailable, and checks keys before automatic wiping.
 Encrypted/LVM/RAID roots are rejected rather than half-configured. Full profile
-requires at least 32 GiB root headroom (33 GiB automatic disk before swap), while
-Desktop retains its 25/26 GiB checks; future application builds can need more.
+requires at least 32 GiB root headroom (33 GiB automatic disk before swap);
+future application builds can need more.
 Password-login mode injects only the public disposable test password into the
 actual SDDM greeter, records a greeter screenshot where available, and forbids
 the test autologin setting. It is not a substitute for hardware acceptance.
@@ -409,9 +434,13 @@ interactive TUI use and physical hardware are separate gates; a complete VM
 report never certifies production readiness.
 
 The required recorded matrix has six cases: Desktop automatic and manual-GPT
-under UEFI and BIOS, plus Full automatic under UEFI and BIOS. The QEMU runner
-copies a fresh OVMF variable template on every UEFI invocation, so installed UEFI
-boots also exercise the removable-media fallback loader without retained NVRAM.
+under UEFI and BIOS, plus Full automatic under UEFI and BIOS. This matrix predates
+the fixed Full-only profile: current installer builds always install Full, so
+use Full automatic/manual-GPT under UEFI and BIOS as the applicable regression
+cases (the report's legacy Desktop slots remain as historical contract tests).
+The QEMU runner copies a fresh OVMF variable template on every UEFI invocation,
+so installed UEFI boots also exercise the removable-media fallback loader without
+retained NVRAM.
 
 Do not call an image production-ready until these pass on that exact image:
 

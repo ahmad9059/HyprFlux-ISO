@@ -96,7 +96,7 @@ def main():
     parser.add_argument("--manual-layout", action="store_true", help="Use a prepared GPT manual-partition fixture and real manual validation (new install, no swap)")
     parser.add_argument("--timeout", type=int, default=None)
     parser.add_argument("--memory", type=int, help="Guest RAM in MiB (boot defaults to recorded install RAM)")
-    parser.add_argument("--offline", action="store_true", help="No external guest networking; live smoke or installed boot only")
+    parser.add_argument("--offline", action="store_true", help="No external guest networking; live smoke, offline install, or installed boot")
     parser.add_argument("--no-ntp", action="store_true", help="Mask live time synchronization for direct-boot testing")
     parser.add_argument("--password-login", action="store_true", help="New install: verify the real SDDM password login, without test autologin")
     parser.add_argument("--network-diagnostics", action="store_true", help="Collect live DNS/HTTPS probes without installing or claiming network acceptance")
@@ -110,8 +110,8 @@ def main():
         parser.error("--network-diagnostics requires an online live-only run")
     if args.tui_preview and (args.install or args.resume or args.boot or args.network_diagnostics):
         parser.error("--tui-preview requires a separate live-only run")
-    if args.offline and (args.install or args.resume):
-        parser.error("Offline mode tests live boot/network setup, not an offline installation")
+    if args.offline and args.network_diagnostics:
+        parser.error("--network-diagnostics requires an online live-only run")
     if args.password_login and not args.install:
         parser.error("--password-login selects a new installation; boot remembers the recorded setting")
     if args.memory is not None and not 512 <= args.memory <= 32768:
@@ -299,7 +299,7 @@ def main():
                     run("xorriso", "-osirrox", "on", "-indev", str(iso), "-extract",
                         f"/hyprflux/boot/x86_64/{name}", str(payload / name))
             command += ["-kernel", str(payload / "vmlinuz-linux"), "-initrd", str(payload / "initramfs-linux.img"),
-                         "-append", f"archisobasedir=hyprflux archisosearchuuid={uuid} cow_spacesize=2G plymouth.enable=0 console=ttyS0,115200n8 hyprflux.test=1 hyprflux.testdisk={devices[args.disk_bus]} hyprflux.testswap={args.swap} hyprflux.profile={args.profile} systemd.mask=getty@tty1.service" + (" systemd.mask=systemd-timesyncd.service" if args.no_ntp or args.offline else "") + (" hyprflux.passwordlogin=1" if args.password_login else "") + (" hyprflux.virtualaudio=1" if args.virtual_audio else "")]
+                         "-append", f"archisobasedir=hyprflux archisosearchuuid={uuid} cow_spacesize=2G plymouth.enable=0 console=ttyS0,115200n8 hyprflux.test=1 hyprflux.testdisk={devices[args.disk_bus]} hyprflux.testswap={args.swap} hyprflux.profile={args.profile} systemd.mask=getty@tty1.service" + (" systemd.mask=systemd-timesyncd.service" if args.no_ntp or args.offline else "") + (" hyprflux.offline=1" if args.offline else "") + (" hyprflux.passwordlogin=1" if args.password_login else "") + (" hyprflux.virtualaudio=1" if args.virtual_audio else "")]
         command += ["-fsdev", f"local,id=src,path={source},security_model=none,readonly=on",
                     "-device", "virtio-9p-pci,fsdev=src,mount_tag=hyprflux"]
         if args.package_cache:
@@ -379,7 +379,7 @@ def main():
                 if not args.boot and not started and shell_ready(plain):
                     mount = "mkdir -p /run/hyprflux-source; mount -t 9p -o trans=virtio,version=9p2000.L,ro hyprflux /run/hyprflux-source"
                     task = "bash /run/hyprflux-source/tests/guest-install.sh" if args.install else "bash /run/hyprflux-source/tests/guest-smoke.sh"
-                    if args.offline:
+                    if args.offline and not (args.install or args.resume):
                         task = "bash /run/hyprflux-source/tests/guest-offline-smoke.sh"
                     if args.network_diagnostics:
                         task = "bash /run/hyprflux-source/tests/guest-network-diagnostics.sh"

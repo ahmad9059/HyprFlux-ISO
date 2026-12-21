@@ -222,6 +222,21 @@ class PromptDownloadTests(unittest.TestCase):
         self.assertIn('REACHED_PARTITIONING', result.stdout)
         self.assertNotIn('WRONG_SWAP_PROMPT', result.stdout)
 
+    def test_check_network_skips_internet_when_offline_cache_available(self):
+        result = self.check_bash('''
+            source airootfs/root/hyprflux-install.sh
+            offline_package_cache_available() { return 0; }
+            check_internet() { printf CALLED_INTERNET; return 1; }
+            systemctl() { :; }
+            log_ok() { printf 'OK:%s\\n' "$*"; }
+            show_banner() { printf WRONG_BANNER; }
+            tui_menu() { printf WRONG_MENU; return 1; }
+            check_network
+        ''')
+        self.assertIn('OK:', result.stdout)
+        self.assertNotIn('CALLED_INTERNET', result.stdout)
+        self.assertNotIn('WRONG_MENU', result.stdout)
+
     def test_parallel_download_configuration_is_atomic_and_idempotent(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / 'pacman.conf'

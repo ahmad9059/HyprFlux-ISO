@@ -58,6 +58,11 @@ class PackageCacheTests(unittest.TestCase):
             self.cache.seed(self.staged, self.target, 0)
         self.assertFalse(self.target.exists())
 
+    def test_seeded_cache_directory_allows_download_user_access(self):
+        self.stage()
+        self.cache.seed(self.staged, self.target, 0)
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o755)
+
     def test_manifest_path_traversal_rejected(self):
         self.stage()
         (self.staged / 'manifest.json').write_text(json.dumps(dict(files=[
@@ -126,16 +131,52 @@ class PackageCacheTests(unittest.TestCase):
         for expected in ('base', 'linux', 'grub', 'gum', 'zsh', 'hyprland',
                          'sddm', 'firefox', 'ttf-jetbrains-mono-nerd', 'obs-studio',
                          'qt6-virtualkeyboard', 'cmake', 'scdoc', 'rust',
-                         'waybar-git', 'wlogout', 'yay-bin', 'visual-studio-code-bin'):
+                         'waybar-git', 'wlogout', 'yay-bin', 'visual-studio-code-bin',
+                         'libayatana-appindicator', 'libayatana-indicator',
+                         'chaotic-keyring', 'chaotic-mirrorlist', 'awww',
+                         'gtk-engine-murrine'):
             self.assertIn(expected, packages)
         self.assertEqual(len(packages), len(set(packages)))
         self.assertNotIn('--noconfirm', packages)
         build = (ROOT / 'build.sh').read_text()
         self.assertLess(build.index('scripts/prefetch-packages.py'),
                         build.index('package-cache.py" stage'))
-        self.assertIn('HYPRFLUX_CACHE_LIMIT_MIB:-4096', build)
+        self.assertIn('HYPRFLUX_CACHE_LIMIT_MIB:-6144', build)
+        self.assertIn('hyprflux-offline.db.tar.gz', build)
+        self.assertIn('--include-sigs', build)
+        self.assertIn('HYPRFLUX_PACKAGE_CACHE must point at the build package cache.', build)
+        self.assertIn('cached HyprFlux source does not match pinned revision', build)
+        self.assertIn('required cached asset missing', build)
+        self.assertIn('cached wallpapers repository is missing', build)
+        self.assertIn('cached webapp icons are missing', build)
+        self.assertIn('chaotic-keyring chaotic-mirrorlist', build)
+        self.assertIn('waybar-git wlogout awww libayatana-appindicator libayatana-indicator', build)
+        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        self.assertIn('hyprflux-offline', installer)
+        self.assertIn('configure_live_offline_pacman', installer)
+        self.assertIn('write_target_offline_pacman_conf', installer)
+        self.assertIn('pacman.conf.hyprflux-online', installer)
+        self.assertIn('Restored online pacman repository configuration (including Chaotic-AUR)', installer)
+        self.assertIn("Include = /etc/pacman.d/chaotic-mirrorlist", installer)
+        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        self.assertIn('OFFLINE_CACHE=true', wrapper)
+        self.assertIn('ISAUR="sudo pacman"', wrapper)
+        self.assertIn('PATCH_NVIM_EOF', wrapper)
+        self.assertIn('Offline ISO package cache active', wrapper)
+        self.assertIn('chaotic-keyring chaotic-mirrorlist', wrapper)
+        self.assertIn('--populate-from /opt/hyprflux/assets/chaotic-keyrings', wrapper)
+        offline = wrapper.split('configure_chaotic_aur() {\n    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then', 1)[1].split('\n    fi', 1)[0]
+        self.assertLess(offline.index('pacman_retry -Sy --noconfirm'),
+                        offline.index('chaotic-keyring chaotic-mirrorlist'))
+        verifier = (ROOT / 'tests/guest-verify.sh').read_text()
+        self.assertIn('HYPRFLUX_PACMAN_CONFIG_PASS', verifier)
+        self.assertIn("grep -Eq '^\\[chaotic-aur\\]' /etc/pacman.conf", verifier)
+        self.assertIn("grep -q '\\[hyprflux-offline\\]' /etc/pacman.conf", verifier)
+        self.assertIn('pacman -Q chaotic-keyring chaotic-mirrorlist', verifier)
         container = (ROOT / 'scripts/build-container.sh').read_text()
         self.assertIn('HYPRFLUX_PREFETCH_PACKAGES=${HYPRFLUX_PREFETCH_PACKAGES:-1}', container)
+        self.assertIn("    '') cache_source=/var/cache/pacman/pkg", container)
+        self.assertIn('--with-package-cache) cache_source=/var/cache/pacman/pkg; shift', container)
 
     def test_build_preserves_previous_images_and_uses_staged_profile(self):
         script = (ROOT / 'build.sh').read_text()
@@ -144,6 +185,10 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('"${PROFILE_DIR}"', script)
         self.assertIn('HYPRFLUX_PACKAGE_CACHE', script)
         self.assertLess(script.index('flock -n 9'), script.index('rm -rf "${WORK_DIR}"'))
+        self.assertNotIn('if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" ||', script)
+        workflow = (ROOT / '.github/workflows/build-iso.yml').read_text()
+        self.assertIn('fetch-aur-packages.sh', workflow)
+        self.assertIn('HYPRFLUX_PACKAGE_CACHE: /var/cache/pacman/pkg', workflow)
 
     def test_inventory_does_not_force_resolution_or_drm_card(self):
         hardware = module('hardware-report.py')

@@ -2,10 +2,12 @@
 # build.sh -- Build the HyprFlux ISO
 #
 # Usage:
-#   sudo bash build.sh
+#   bash scripts/build-container.sh   # preferred: isolated builder + cache
+#   HYPRFLUX_PACKAGE_CACHE=/var/cache/pacman/pkg sudo -E bash build.sh
 #
 # Requirements:
-#   - archiso package installed
+#   - archiso, pacman repo-add, python3 and a populated package cache
+#   - AUR-only binary packages fetched into airootfs/opt/hyprflux/aur-packages
 #   - Must be run as root
 #   - Run from the repo root (where profiledef.sh lives)
 # ============================================================================
@@ -33,9 +35,21 @@ trap cleanup_profile EXIT
 # Must run as root
 if [[ $EUID -ne 0 ]]; then
     echo "Error: This script must be run as root (mkarchiso requires it)."
-    echo "Usage: sudo bash build.sh"
+    echo "Usage: HYPRFLUX_PACKAGE_CACHE=/var/cache/pacman/pkg sudo -E bash build.sh"
     exit 1
 fi
+
+# Every release ISO must embed a complete offline package repository. Prefer
+# scripts/build-container.sh, which supplies the isolated builder cache.
+if [[ -z "${HYPRFLUX_PACKAGE_CACHE:-}" ]]; then
+    echo 'Error: HYPRFLUX_PACKAGE_CACHE must point at the build package cache.' >&2
+    echo 'Every HyprFlux ISO must embed the offline package repository.' >&2
+    echo 'Use bash scripts/build-container.sh, or set HYPRFLUX_PACKAGE_CACHE explicitly.' >&2
+    exit 1
+fi
+[[ -d "${HYPRFLUX_PACKAGE_CACHE}" ]] \
+    || { echo "Error: package cache directory does not exist: ${HYPRFLUX_PACKAGE_CACHE}" >&2; exit 1; }
+export HYPRFLUX_PACKAGE_CACHE
 
 # Serialise builds before either one can clean the shared work tree.
 exec 9>"${SCRIPT_DIR}/.hyprflux-build.lock"
@@ -87,63 +101,119 @@ if [[ "${HYPRFLUX_CACHE_WALLPAPERS:-1}" == 1 ]]; then
     if ! python3 "${SCRIPT_DIR}/scripts/fetch-hyprflux-assets.py" \
         --root "${SCRIPT_DIR}" \
         --destination "${SCRIPT_DIR}/airootfs/opt/hyprflux/assets"; then
-        echo '==> WARNING: Some Neovim/tmux repositories or webapp icons could not be cached.' >&2
+        echo '==> ERROR: required offline desktop assets could not be cached.' >&2
+        exit 1
     fi
 fi
+
+# Every ISO must contain the complete offline asset set. Fail closed instead of
+# producing an ISO that silently falls back to network clones during install.
+asset_root="${SCRIPT_DIR}/airootfs/opt/hyprflux/assets"
+pinned_ref=$(sed -n 's/^HYPRFLUX_REF="\([0-9a-f]\{40\}\)"$/\1/p' "${SCRIPT_DIR}/airootfs/root/hyprflux-install.sh" | head -1)
+[[ -n "$pinned_ref" ]] || { echo 'Error: could not read pinned HYPRFLUX_REF from installer.' >&2; exit 1; }
+[[ -d "${SCRIPT_DIR}/airootfs/opt/hyprflux/wallpapers.git/objects" ]] \
+    || { echo 'Error: cached wallpapers repository is missing.' >&2; exit 1; }
+[[ -d "${asset_root}/hyprflux-src/.git" ]] \
+    || { echo 'Error: cached HyprFlux source is missing.' >&2; exit 1; }
+[[ "$(git -c "safe.directory=${asset_root}/hyprflux-src" -C "${asset_root}/hyprflux-src" rev-parse HEAD 2>/dev/null || true)" == "$pinned_ref" ]] \
+    || { echo "Error: cached HyprFlux source does not match pinned revision ${pinned_ref}." >&2; exit 1; }
+for asset in \
+    "${asset_root}/chaotic-key.asc" \
+    "${asset_root}/chaotic-keyrings/chaotic.gpg" \
+    "${asset_root}/chaotic-keyrings/chaotic-trusted" \
+    "${asset_root}/oh-my-zsh" \
+    "${asset_root}/git/nvim.git/objects" \
+    "${asset_root}/git/tmuxifier.git/objects" \
+    "${asset_root}/git/tpm.git/objects"; do
+    [[ -e "$asset" ]] || { echo "Error: required cached asset missing: ${asset}" >&2; exit 1; }
+done
+compgen -G "${asset_root}/icons/*" >/dev/null \
+    || { echo 'Error: cached webapp icons are missing.' >&2; exit 1; }
 
 echo "==> Cleaning previous build artifacts..."
 rm -rf "${WORK_DIR}"
 mkdir -p "${OUT_DIR}"
 
-# Optional acceleration, not an offline installation mode. Keep generated cache
-# content out of the source profile and preserve every prior candidate ISO.
-if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" || "$HYPRFLUX_COMPRESSION" == zstd ]]; then
-    command -v python3 >/dev/null || { echo 'Python 3 is required for package-cache staging.' >&2; exit 1; }
-    STAGED_PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/hyprflux-profile.XXXXXXXX")
-    for entry in profiledef.sh pacman.conf packages.x86_64 airootfs efiboot grub syslinux; do
-        cp -a -- "${SCRIPT_DIR}/${entry}" "${STAGED_PROFILE}/"
-    done
-    if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" ]]; then
-        cache_list_ready=false
-        if [[ "${HYPRFLUX_PREFETCH_PACKAGES:-1}" == 1 ]]; then
-            echo '==> Prefetching live, base, HyprFlux, and Chaotic-AUR packages into cache...'
-            python3 "${SCRIPT_DIR}/scripts/prefetch-packages.py" \
-                --cache "$HYPRFLUX_PACKAGE_CACHE" \
-                --config "${SCRIPT_DIR}/pacman.conf" \
-                --root "${SCRIPT_DIR}" \
-                --repository-list "${STAGED_PROFILE}/repository-packages.txt"
-            cache_list_ready=true
-        fi
-        mkdir -p "${STAGED_PROFILE}/cache-db/local" "${STAGED_PROFILE}/cache-db/sync"
-        if [[ "$cache_list_ready" != true ]]; then
-            # Sync metadata into an EMPTY isolated database. Do not partially
-            # upgrade or change the native build host's installed/sync databases.
-            echo '==> Refreshing isolated cache metadata (host package database unchanged)...'
-            timeout --kill-after=5s 180 pacman --config "${SCRIPT_DIR}/pacman.conf" \
-                --dbpath "${STAGED_PROFILE}/cache-db" --logfile "${STAGED_PROFILE}/cache-db/pacman.log" \
-                -Sy --noconfirm
-            pacman --config "${SCRIPT_DIR}/pacman.conf" --dbpath "${STAGED_PROFILE}/cache-db" -Sl \
-                > "${STAGED_PROFILE}/repository-packages.txt"
-        fi
-        python3 "${SCRIPT_DIR}/airootfs/root/lib/package-cache.py" stage \
-            "$HYPRFLUX_PACKAGE_CACHE" "${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache" \
-            --limit-mib "${HYPRFLUX_CACHE_LIMIT_MIB:-4096}" \
-            --repository-list "${STAGED_PROFILE}/repository-packages.txt"
-        cp "${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache/manifest.json" \
-            "${OUT_DIR}/package-cache-manifest.json"
-    fi
-    if [[ "$HYPRFLUX_COMPRESSION" == zstd ]]; then
-        sed -i 's/^COMPRESSION=.*/COMPRESSION="zstd"/; s/^COMPRESSION_OPTIONS=.*/COMPRESSION_OPTIONS=(-T2 -3)/' \
-            "${STAGED_PROFILE}/airootfs/etc/mkinitcpio.conf.d/archiso.conf"
-    fi
-    PROFILE_DIR="$STAGED_PROFILE"
+# Embed the offline package cache in a temporary profile. No binary packages
+# are added to the source tree and every prior candidate ISO is preserved.
+command -v python3 >/dev/null || { echo 'Python 3 is required for package-cache staging.' >&2; exit 1; }
+STAGED_PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/hyprflux-profile.XXXXXXXX")
+for entry in profiledef.sh pacman.conf packages.x86_64 airootfs efiboot grub syslinux; do
+    cp -a -- "${SCRIPT_DIR}/${entry}" "${STAGED_PROFILE}/"
+done
+cache_list_ready=false
+if [[ "${HYPRFLUX_PREFETCH_PACKAGES:-1}" == 1 ]]; then
+    echo '==> Prefetching live, base, HyprFlux, and Chaotic-AUR packages into cache...'
+    python3 "${SCRIPT_DIR}/scripts/prefetch-packages.py" \
+        --cache "$HYPRFLUX_PACKAGE_CACHE" \
+        --config "${SCRIPT_DIR}/pacman.conf" \
+        --root "${SCRIPT_DIR}" \
+        --repository-list "${STAGED_PROFILE}/repository-packages.txt"
+    cache_list_ready=true
 fi
+mkdir -p "${STAGED_PROFILE}/cache-db/local" "${STAGED_PROFILE}/cache-db/sync"
+if [[ "$cache_list_ready" != true ]]; then
+    # Sync metadata into an EMPTY isolated database. Do not partially
+    # upgrade or change the native build host's installed/sync databases.
+    echo '==> Refreshing isolated cache metadata (host package database unchanged)...'
+    timeout --kill-after=5s 180 pacman --config "${SCRIPT_DIR}/pacman.conf" \
+        --dbpath "${STAGED_PROFILE}/cache-db" --logfile "${STAGED_PROFILE}/cache-db/pacman.log" \
+        -Sy --noconfirm
+    pacman --config "${SCRIPT_DIR}/pacman.conf" --dbpath "${STAGED_PROFILE}/cache-db" -Sl \
+        > "${STAGED_PROFILE}/repository-packages.txt"
+fi
+python3 "${SCRIPT_DIR}/airootfs/root/lib/package-cache.py" stage \
+    "$HYPRFLUX_PACKAGE_CACHE" "${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache" \
+    --limit-mib "${HYPRFLUX_CACHE_LIMIT_MIB:-6144}" \
+    --repository-list "${STAGED_PROFILE}/repository-packages.txt"
+
+# Include locally built AUR packages (cached at source build time) and generate
+# the required offline pacman repository database for the ISO.
+repo_dir="${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache"
+aur_dir="${SCRIPT_DIR}/airootfs/opt/hyprflux/aur-packages"
+shopt -s nullglob
+aur_archives=("${aur_dir}"/*.pkg.tar.zst)
+shopt -u nullglob
+if (( ${#aur_archives[@]} == 0 )); then
+    echo "Error: AUR-only packages are missing from ${aur_dir}." >&2
+    echo 'Run scripts/fetch-aur-packages.sh on a host with base-devel first.' >&2
+    exit 1
+fi
+cp -a -- "${aur_archives[@]}" "${repo_dir}/"
+command -v repo-add >/dev/null 2>&1 \
+    || { echo 'Error: repo-add is required to build the offline package repository.' >&2; exit 1; }
+rm -f "${repo_dir}"/hyprflux-offline.db* "${repo_dir}"/hyprflux-offline.files*
+echo '==> Generating offline pacman repository metadata...'
+repo-add --nocolor --include-sigs "${repo_dir}/hyprflux-offline.db.tar.gz" \
+    "${repo_dir}"/*.pkg.tar.zst > "${STAGED_PROFILE}/repo-add.log" 2>&1 \
+    || { tail -25 "${STAGED_PROFILE}/repo-add.log" >&2; exit 1; }
+required_packages=(
+    64gram-desktop-bin localsend-bin openai-codex-bin opencode-bin
+    ttf-victor-mono tuxedo-bin yay-bin chaotic-keyring chaotic-mirrorlist
+    waybar-git wlogout awww libayatana-appindicator libayatana-indicator
+)
+missing_packages=()
+for package in "${required_packages[@]}"; do
+    compgen -G "${repo_dir}/${package}-*.pkg.tar.zst" >/dev/null \
+        || missing_packages+=("$package")
+done
+if (( ${#missing_packages[@]} )); then
+    echo "Error: offline package cache is missing required packages: ${missing_packages[*]}" >&2
+    exit 1
+fi
+cp "${repo_dir}/manifest.json" "${OUT_DIR}/package-cache-manifest.json"
+
+if [[ "$HYPRFLUX_COMPRESSION" == zstd ]]; then
+    sed -i 's/^COMPRESSION=.*/COMPRESSION="zstd"/; s/^COMPRESSION_OPTIONS=.*/COMPRESSION_OPTIONS=(-T2 -3)/' \
+        "${STAGED_PROFILE}/airootfs/etc/mkinitcpio.conf.d/archiso.conf"
+fi
+PROFILE_DIR="$STAGED_PROFILE"
 
 # --------------------------------------------------------------------------
 # Build ISO
 # --------------------------------------------------------------------------
 echo "==> Building HyprFlux ISO..."
-echo "    This will take 5-15 minutes depending on internet speed and disk I/O."
+echo "    This will take 5-15 minutes depending on CPU and disk I/O."
 echo ""
 
 mkarchiso -v -w "${WORK_DIR}" -o "${OUT_DIR}" "${PROFILE_DIR}"

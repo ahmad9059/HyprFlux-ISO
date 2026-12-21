@@ -136,6 +136,7 @@ def seed(source, destination, reserve, report=None):
     # directory. Publish only after every staged file validates, so a corrupt
     # cache never creates/alters the destination and reads happen once.
     stage = Path(tempfile.mkdtemp(prefix='.hyprflux-cache-stage-', dir=destination.parent))
+    os.chmod(stage, 0o755)
     copied = 0
     copied_bytes = 0
     skipped_existing = 0

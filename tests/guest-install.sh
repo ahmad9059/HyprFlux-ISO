@@ -184,7 +184,11 @@ INSTALL_PASSWORD=hyprflux-test-only
 INSTALL_BOOT_MODE=$(detect_boot_mode)
 INSTALL_HAS_NVIDIA=no
 [[ "$INSTALL_PROFILE" == full ]] || die 'Full application bundle must be the default'
-check_internet || die 'VM network unavailable'
+if grep -qw 'hyprflux.offline=1' /proc/cmdline; then
+    offline_package_cache_available || die 'Offline install fixture requires the ISO offline package cache'
+else
+    check_internet || die 'VM network unavailable'
+fi
 # The disposable VM uses the host RTC. Simulate only the user's acknowledgement;
 # run real bounded keyring preflight. Blocked-NTP interaction is a separate test.
 confirm_install_clock() { echo '==> Test fixture acknowledges host-supplied VM clock.'; }

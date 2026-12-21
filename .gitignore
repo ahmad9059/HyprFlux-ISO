@@ -18,6 +18,7 @@ airootfs/usr/share/icons/Bibata-Modern-Classic/
 airootfs/usr/share/icons/hicolor/
 airootfs/opt/hyprflux/wallpapers.git/
 airootfs/opt/hyprflux/assets/
+airootfs/opt/hyprflux/aur-packages/
 
 # OpenCode / agent config
 .agents/

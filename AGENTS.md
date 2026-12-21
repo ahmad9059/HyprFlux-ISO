@@ -10,7 +10,7 @@ Build a custom Arch Linux ISO for **HyprFlux** -- a Hyprland desktop distributio
 ## Requirements
 
 - **Both UEFI and Legacy BIOS boot support**
-- **Online install**: repos are cloned from GitHub at install time (no baking packages into ISO)
+- **Fully offline install**: packages (repository metadata + all official/Chaotic/AUR dependencies), pinned HyprFlux source, wallpapers, icons, Neovim/tmux git mirrors and Chaotic keyring/mirrorlist are embedded in the ISO; no internet is required during installation
 - **TUI design**: Large centered HyprFlux ASCII art logo at top of screen, scrolling installation output below (Omarchy-style)
 - Two partition options: **Automatic** (wipe entire disk) and **Manual** (user partitions with EFI/Swap/Root)
 - archiso configuration: timezone search, keyboard layout search, locale selection, hostname, user creation
@@ -27,18 +27,18 @@ Live Environment:
   auto-login root (tty1) -> .zlogin -> hyprflux-install.sh
 
 Installation Pipeline:
-  Step 0:  Network setup (NetworkManager)
+  Step 0:  Network setup (optional; bundled offline cache skips internet)
   Step 1:  Welcome prompt
   Steps 2-6: Config (timezone, locale, keyboard, hostname, user)
   Step 7:  Disk partitioning (auto/manual)
-  Step 8:  pacstrap base system
+  Step 8:  pacstrap base system from embedded [hyprflux-offline] repository
   Step 9:  chroot system config (locale, GRUB, users)
-  Step 10: HyprFlux integration (chroot wrapper)
-  Step 11: Cleanup + reboot
+  Step 10: HyprFlux integration (chroot wrapper; offline source/assets/packages)
+  Step 11: Restore online pacman repos + Chaotic-AUR, cleanup, reboot
 
 Chroot Wrapper (Step 10):
-  Phase A: base-installer scripts from HyprFlux/base-installer/ (individually, with shims)
-  Phase B: HyprFlux dotsSetup modules (01-17)
+  Phase A: base-installer scripts from HyprFlux/base-installer/ (individually, with shims; offline cache uses ISAUR="sudo pacman")
+  Phase B: HyprFlux dotsSetup modules (01-17; cached git assets, plugin bootstrap deferred)
   Phase C: Enable system services (sddm, bluetooth, NetworkManager)
   Phase D: First-boot fixup service (GTK/gsettings, pipewire)
 ```
@@ -98,6 +98,9 @@ All plans are in `plans/` at repo root. There are 6 phases:
 
 ## Key Technical Decisions
 
+- **Local offline pacman repository**: build stages `airootfs/opt/hyprflux/package-cache` (gitignored) with signed official/Chaotic packages + locally built AUR-only binaries, builds `hyprflux-offline.db.tar.gz` via `repo-add --include-sigs`. Installer uses `[hyprflux-offline]` via `file://` on live and target, then restores the original online `/etc/pacman.conf` and re-adds `[chaotic-aur]` (keyring/mirrorlist packages cached) so future updates avoid AUR source builds.
+- **Offline assets**: `airootfs/opt/hyprflux/{wallpapers.git,assets,aur-packages}` are gitignored build-time caches populated by `scripts/fetch-*.sh`/`.py`; installation copies cached HyprFlux source and installs git assets via `GIT_CONFIG_SYSTEM` insteadOf.
+- **Mandatory offline cache**: `build.sh` refuses builds without `HYPRFLUX_PACKAGE_CACHE`; `scripts/build-container.sh` always supplies its persistent cache. Every ISO embeds the complete offline repository.
 - **install_dir = "hyprflux"** (not default "arch") -- requires `archisobasedir=%INSTALL_DIR%` on all boot cmdlines
 - **NetworkManager only** -- no systemd-networkd (needed for nmcli/nmtui in installer)
 - **Real systemctl only in chroot**: systemctl detects offline/chroot operation;
@@ -138,9 +141,10 @@ All shims are cleaned up at the end of the wrapper.
 
 - All 6 phase plans are written, reviewed, and corrected (18 issues found and fixed)
 - **Implementation complete**: TUI installer (`hyprflux-install.sh`), chroot wrapper (`hyprflux-chroot-wrapper.sh`), boot configs (systemd-boot/GRUB/syslinux), live env config — all in place
-- **Integration**: Step 10 clones the HyprFlux repo (base-installer/ + base-dots/ merged subdirs) into the target and runs the chroot wrapper INSIDE chroot during installation (Phase A: base-installer scripts; Phase B: dotfiles modules 01-16; Phase C: services; Phase D: first-boot autostart fixup for gsettings/nwg-look/pipewire-user). No post-reboot install step.
+- **Offline mode**: local pacman repo + cached HyprFlux source/assets/wallpapers/keyrings/AUR binaries; installer needs no network, restores online repo config including Chaotic-AUR after success; offline install/boot passes in QEMU for UEFI and BIOS
+- **Integration**: Step 10 uses the cached pinned HyprFlux source (or clones online as fallback) and runs the chroot wrapper INSIDE chroot during installation (Phase A: base-installer scripts; Phase B: dotfiles modules 01-16; Phase C: services; Phase D: first-boot autostart fixup for gsettings/nwg-look/pipewire-user). No post-reboot install step.
 - Live env: root auto-login on tty1 (+ serial ttyS0), `.zlogin` launches the installer, pacman-init + sshd enabled, plymouth live splash with HyprFlux theme
-- Next step: build the ISO and test in QEMU / on hardware
+- Next step: continue exact-image QEMU matrix verification (see `tests/README.md`)
 
 ## Build & Test
 
@@ -154,10 +158,17 @@ real systemctl, and never leave temporary sudo access or shims on failure.
 Target initramfs hook ordering is enforced by `lib/configure-initramfs.sh`.
 
 ```bash
-# Build the ISO (requires archiso package, must run as root)
-sudo bash build.sh
+# Build the ISO (isolated builder + embedded offline package cache)
+bash scripts/build-container.sh
 
-# Test in QEMU
+# Native build alternative requires a populated package cache:
+sudo env HYPRFLUX_PACKAGE_CACHE=/var/cache/pacman/pkg bash build.sh
+
+# Offline-capable QEMU install/boot test (network disabled in guest)
+python3 tests/qemu-smoke.py --install --embedded --offline path/to.iso
+python3 tests/qemu-smoke.py --boot .qemu-tests/uefi-<run> --3d --offline
+
+# Legacy helper scripts
 ./test-qemu.sh --uefi    # UEFI boot test
 ./test-qemu.sh --bios    # Legacy BIOS boot test
 ./test-qemu.sh --boot-disk # Boot existing installed qcow2 without recreating it

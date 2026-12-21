@@ -112,9 +112,16 @@ tui_wait "Ready" 1
 # ============================================================================
 # Step 0: Network Check
 # ============================================================================
-# NetworkManager handles Ethernet and WiFi; do not offer offline installation.
+# NetworkManager handles Ethernet and WiFi. The bundled offline package cache
+# avoids needing the internet during installation; online mode remains as a
+# fallback only when no offline cache is present.
 # ============================================================================
 check_network() {
+    if offline_package_cache_available; then
+        log_ok "Offline ISO package cache detected — no internet connection required."
+        systemctl start NetworkManager 2>/dev/null || true
+        return 0
+    fi
     show_banner
     set_status "Checking network connection..."
 
@@ -146,7 +153,7 @@ step_welcome() {
     tui_print ""
     tui_print "This will install Arch Linux with the HyprFlux Hyprland desktop."
     tui_print "Requirements:"
-    tui_print "  - Internet connection (repos are cloned during install)"
+    tui_print "  - No internet required: packages install from the ISO offline cache"
     tui_print "  - A disk to install to (will be formatted)"
     tui_print "  - x86_64 CPU, 4GB RAM minimum (8GB recommended)"
     tui_print "  - At least 33 GiB disk space, plus any swap"
@@ -686,16 +693,62 @@ confirm_install_clock() {
     done
 }
 
+configure_live_offline_pacman() {
+    cat > /etc/pacman.conf <<'PACMAN_EOF'
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+ParallelDownloads = 5
+Color
+CheckSpace
+VerbosePkgLists
+
+[hyprflux-offline]
+Server = file:///opt/hyprflux/package-cache
+SigLevel = Optional DatabaseOptional
+PACMAN_EOF
+}
+
+write_target_offline_pacman_conf() {
+    local target_conf="$1"
+    cat > "$target_conf" <<'PACMAN_EOF'
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+ParallelDownloads = 5
+Color
+CheckSpace
+VerbosePkgLists
+
+[hyprflux-offline]
+Server = file:///var/cache/pacman/pkg
+SigLevel = Optional DatabaseOptional
+PACMAN_EOF
+}
+
 prepare_installation() {
     INSTALL_PREFLIGHT_READY=false
     MIRRORS_REFRESHED=false
+    local offline_cache=false
+    if offline_package_cache_available; then
+        offline_cache=true
+    fi
     confirm_install_clock
     local preflight_attempt=0
     while true; do
         preflight_attempt=$((preflight_attempt + 1))
         start_progress "Checking package signing keys before base installation..."
         local ready=false
-        if configure_parallel_downloads /etc/pacman.conf >> "$PROGRESS_LOG" 2>&1 \
+        if [[ "$offline_cache" == true ]]; then
+            configure_live_offline_pacman >> "$PROGRESS_LOG" 2>&1
+            MIRRORS_REFRESHED=true
+            if timeout --kill-after=5s 125 systemctl start pacman-init.service >> "$PROGRESS_LOG" 2>&1 \
+                && timeout --kill-after=5s 180 pacman -Sy --needed --noconfirm archlinux-keyring >> "$PROGRESS_LOG" 2>&1; then
+                ready=true
+            fi
+        elif configure_parallel_downloads /etc/pacman.conf >> "$PROGRESS_LOG" 2>&1 \
             && { refresh_mirrors >> "$PROGRESS_LOG" 2>&1; MIRRORS_REFRESHED=true; } \
             && timeout --kill-after=5s 125 systemctl start pacman-init.service >> "$PROGRESS_LOG" 2>&1 \
             && timeout --kill-after=5s 180 pacman -Sy --needed --noconfirm archlinux-keyring >> "$PROGRESS_LOG" 2>&1; then
@@ -764,12 +817,36 @@ step_base_install() {
 
     # Seed the target cache, not the RAM-backed live overlay. This cache remains
     # available to pacstrap and all later upstream HyprFlux pacman transactions.
-    start_progress "Preparing optional ISO package cache..."
+    start_progress "Preparing ISO package cache..."
+    local offline_cache=false
+    if offline_package_cache_available; then
+        offline_cache=true
+    fi
     if ! python3 "${SCRIPT_DIR}/lib/package-cache.py" seed \
         /opt/hyprflux/package-cache "${MOUNT_POINT}/var/cache/pacman/pkg" \
         --report "${MOUNT_POINT}/var/log/hyprflux-installer/package-cache-seed.json" \
         >> "$PROGRESS_LOG" 2>&1; then
         log_warn "Optional ISO package cache unavailable; packages will download normally."
+    fi
+    if [[ "$offline_cache" == true ]]; then
+        local target_cache="${MOUNT_POINT}/var/cache/pacman/pkg"
+        mkdir -p "$target_cache"
+        cp -a /opt/hyprflux/package-cache/hyprflux-offline.db* \
+            /opt/hyprflux/package-cache/hyprflux-offline.files* "$target_cache/" 2>/dev/null || true
+        local _cached_pkg _cached_name
+        for _cached_pkg in /opt/hyprflux/package-cache/*.pkg.tar.zst; do
+            [[ -f "$_cached_pkg" ]] || continue
+            _cached_name=${_cached_pkg##*/}
+            if [[ ! -e "$target_cache/$_cached_name" ]]; then
+                cp --reflink=auto -- "$_cached_pkg" "$target_cache/$_cached_name" \
+                    >> "$PROGRESS_LOG" 2>&1 || true
+            fi
+        done
+        unset _cached_pkg _cached_name
+        if [[ -d /opt/hyprflux/assets/chaotic-keyrings ]]; then
+            pacman-key --populate-from /opt/hyprflux/assets/chaotic-keyrings --populate chaotic \
+                >> "$PROGRESS_LOG" 2>&1 || log_warn "Could not populate Chaotic-AUR keyring."
+        fi
     fi
     stop_progress
     local max_retries=3
@@ -779,7 +856,7 @@ step_base_install() {
     while [[ $retry_count -lt $max_retries ]]; do
         retry_count=$((retry_count + 1))
 
-        if [[ $retry_count -gt 1 ]]; then
+        if [[ $retry_count -gt 1 && "$offline_cache" != true ]]; then
             # Refresh mirrors between retries
             start_progress "Refreshing mirrors (attempt ${retry_count}/${max_retries})..."
             refresh_mirrors >> "$PROGRESS_LOG" 2>&1
@@ -790,7 +867,11 @@ step_base_install() {
         start_progress "Installing base system (attempt ${retry_count}/${max_retries})..."
 
         set +e
-        pacstrap -K "$MOUNT_POINT" "${base_pkgs[@]}" >> "$PROGRESS_LOG" 2>&1
+        if [[ "$offline_cache" == true ]]; then
+            pacstrap "$MOUNT_POINT" "${base_pkgs[@]}" >> "$PROGRESS_LOG" 2>&1
+        else
+            pacstrap -K "$MOUNT_POINT" "${base_pkgs[@]}" >> "$PROGRESS_LOG" 2>&1
+        fi
         local pacstrap_status=$?
         set -e
 
@@ -813,6 +894,12 @@ step_base_install() {
         log_error "pacstrap failed after ${max_retries} attempts!"
         tui_print ""
         tui_print "Possible solutions:"
+        if [[ "$offline_cache" == true ]]; then
+            tui_print "  1. The ISO offline package cache may be incomplete or corrupt"
+            tui_print "  2. Rebuild the ISO with a complete cached package set"
+            tui_print "  3. Run manually: pacstrap $MOUNT_POINT base linux linux-firmware"
+            die "pacstrap failed using the offline ISO cache!"
+        fi
         tui_print "  1. Check your internet connection"
         tui_print "  2. Try again later (mirrors may be overloaded)"
         tui_print "  3. Run manually: pacstrap -K $MOUNT_POINT base linux linux-firmware"
@@ -830,6 +917,10 @@ step_base_install() {
         die "fstab generation produced an empty file — cannot continue."
     fi
     log_ok "Base system installed successfully."
+    if [[ "$offline_cache" == true ]]; then
+        cp -a "${MOUNT_POINT}/etc/pacman.conf" "${MOUNT_POINT}/etc/pacman.conf.hyprflux-online"
+        write_target_offline_pacman_conf "${MOUNT_POINT}/etc/pacman.conf"
+    fi
     record_install_metrics base "$metrics_started" "$metrics_received" || log_warn "Could not save base-install timing metrics."
     if [[ -s /var/log/hyprflux-hardware.json ]]; then
         mkdir -p "${MOUNT_POINT}/var/log/hyprflux"
@@ -1125,14 +1216,38 @@ step_install_hyprflux() {
     (
         set -e
         local _clone_ok=false
-        if checkout_matches_release "${user_home}/HyprFlux" "$HYPRFLUX_REF"; then
-            _clone_ok=true
-            printf '==> Reusing clean pinned HyprFlux checkout %s\n' "$HYPRFLUX_REF"
-        elif [[ -e "${user_home}/HyprFlux" ]]; then
-            local previous_repo
-            previous_repo=$(mktemp -d "${user_home}/HyprFlux.backup.XXXXXX")
-            mv "${user_home}/HyprFlux" "$previous_repo/HyprFlux" || exit 1
-            printf '==> Preserved existing checkout at %s/HyprFlux\n' "$previous_repo"
+        local _cached_source="/opt/hyprflux/assets/hyprflux-src"
+        if [[ ! -e "${user_home}/HyprFlux" && -d "${_cached_source}/.git" ]]; then
+            cp -a "${_cached_source}" "${user_home}/HyprFlux" 2>&1
+            arch-chroot "$MOUNT_POINT" chown -R \
+                "${INSTALL_USERNAME}:${INSTALL_USERNAME}" "/home/${INSTALL_USERNAME}/HyprFlux"
+            local _cached_head _cached_origin
+            _cached_head=$(git -c "safe.directory=${user_home}/HyprFlux" \
+                -C "${user_home}/HyprFlux" rev-parse HEAD 2>/dev/null || true)
+            _cached_origin=$(git -c "safe.directory=${user_home}/HyprFlux" \
+                -C "${user_home}/HyprFlux" remote get-url origin 2>/dev/null || true)
+            if [[ "$_cached_head" == "$HYPRFLUX_REF" \
+                && "$_cached_origin" == "https://github.com/ahmad9059/HyprFlux.git" ]]; then
+                _clone_ok=true
+                printf '==> Using cached pinned HyprFlux source from ISO (%s)\n' "$HYPRFLUX_REF"
+                # Drop any untracked install logs from the cached tree's copy.
+                rm -rf "${user_home}/HyprFlux/logs"
+            else
+                printf 'WARN: cached HyprFlux source mismatch (head=%s origin=%s); removing\n' \
+                    "$_cached_head" "$_cached_origin"
+                rm -rf "${user_home}/HyprFlux"
+            fi
+        fi
+        if [[ "$_clone_ok" != true ]]; then
+            if checkout_matches_release "${user_home}/HyprFlux" "$HYPRFLUX_REF"; then
+                _clone_ok=true
+                printf '==> Reusing clean pinned HyprFlux checkout %s\n' "$HYPRFLUX_REF"
+            elif [[ -e "${user_home}/HyprFlux" ]]; then
+                local previous_repo
+                previous_repo=$(mktemp -d "${user_home}/HyprFlux.backup.XXXXXX")
+                mv "${user_home}/HyprFlux" "$previous_repo/HyprFlux" || exit 1
+                printf '==> Preserved existing checkout at %s/HyprFlux\n' "$previous_repo"
+            fi
         fi
 
         local _clone_attempt=0
@@ -1200,11 +1315,12 @@ step_install_hyprflux() {
         mkdir -p "${MOUNT_POINT}/opt/hyprflux"
         rm -rf "${MOUNT_POINT}/opt/hyprflux/assets"
         cp -a /opt/hyprflux/assets "${MOUNT_POINT}/opt/hyprflux/assets"
+        rm -rf "${MOUNT_POINT}/opt/hyprflux/assets/hyprflux-src"
     fi
 
     show_banner
     set_status "Installing HyprFlux (packages, config, themes)..."
-    tui_print "This takes 20-60 minutes depending on internet speed."
+    tui_print "This usually takes a few minutes; packages come from the ISO cache."
     tui_print "Live progress is shown below; full log saved to ~/HyprFlux/logs/iso-wrapper.log"
     tui_print ""
 
@@ -1245,6 +1361,25 @@ Full log: ${wrapper_log}"
             tui_error "HyprFlux installation failed (exit ${wrapper_status}). Full log: ${wrapper_log}"
         fi
         die "HyprFlux installation failed. See ${wrapper_log}"
+    fi
+
+    if [[ -f "${MOUNT_POINT}/etc/pacman.conf.hyprflux-online" ]]; then
+        mv -f "${MOUNT_POINT}/etc/pacman.conf.hyprflux-online" "${MOUNT_POINT}/etc/pacman.conf"
+        sed -i 's/^#Color/Color/' "${MOUNT_POINT}/etc/pacman.conf"
+        sed -i 's/^#VerbosePkgLists/VerbosePkgLists/' "${MOUNT_POINT}/etc/pacman.conf"
+        sed -i '/\[multilib\]/,/Include/{s/^#//}' "${MOUNT_POINT}/etc/pacman.conf"
+        configure_parallel_downloads "${MOUNT_POINT}/etc/pacman.conf" || true
+        # Offline installs keep Chaotic-AUR configured for future updates so
+        # binary AUR packages (waybar-git, wlogout, ...) are not rebuilt from
+        # source. The keyring/mirrorlist packages were installed in chroot.
+        if [[ -f "${MOUNT_POINT}/etc/pacman.d/chaotic-mirrorlist" ]] \
+            && ! grep -Eq '^[[:space:]]*\[chaotic-aur\]' "${MOUNT_POINT}/etc/pacman.conf"; then
+            printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n' \
+                >> "${MOUNT_POINT}/etc/pacman.conf"
+            log_ok "Restored online pacman repository configuration (including Chaotic-AUR)."
+        else
+            log_ok "Restored online pacman repository configuration."
+        fi
     fi
 
     # Rebuild only after the wrapper has finished so this image is authoritative

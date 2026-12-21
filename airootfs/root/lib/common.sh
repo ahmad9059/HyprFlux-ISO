@@ -138,6 +138,12 @@ check_internet() {
     return 1
 }
 
+# True when the ISO includes the prebuilt offline pacman repository database.
+offline_package_cache_available() {
+    [[ -s /opt/hyprflux/package-cache/hyprflux-offline.db ]] \
+        || [[ -s /opt/hyprflux/package-cache/hyprflux-offline.db.tar.gz ]]
+}
+
 cancel_installation() {
     INSTALL_PASSWORD=""
     show_banner
