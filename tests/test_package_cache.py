@@ -117,6 +117,24 @@ class PackageCacheTests(unittest.TestCase):
         self.cache.seed(self.root / 'absent', self.target, 0, report)
         self.assertEqual(json.loads(report.read_text())['copied_pairs'], 0)
 
+    def test_prefetch_collects_live_base_desktop_and_full_candidates(self):
+        spec = importlib.util.spec_from_file_location(
+            'prefetch_packages', ROOT / 'scripts/prefetch-packages.py')
+        prefetch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prefetch)
+        packages = prefetch.collect(ROOT)
+        for expected in ('base', 'linux', 'grub', 'gum', 'zsh', 'hyprland',
+                         'sddm', 'firefox', 'ttf-jetbrains-mono-nerd', 'obs-studio'):
+            self.assertIn(expected, packages)
+        self.assertEqual(len(packages), len(set(packages)))
+        self.assertNotIn('--noconfirm', packages)
+        build = (ROOT / 'build.sh').read_text()
+        self.assertLess(build.index('scripts/prefetch-packages.py'),
+                        build.index('package-cache.py" stage'))
+        self.assertIn('HYPRFLUX_CACHE_LIMIT_MIB:-4096', build)
+        container = (ROOT / 'scripts/build-container.sh').read_text()
+        self.assertIn('HYPRFLUX_PREFETCH_PACKAGES=${HYPRFLUX_PREFETCH_PACKAGES:-1}', container)
+
     def test_build_preserves_previous_images_and_uses_staged_profile(self):
         script = (ROOT / 'build.sh').read_text()
         self.assertNotIn('rm -rf "${WORK_DIR}" "${OUT_DIR}"', script)

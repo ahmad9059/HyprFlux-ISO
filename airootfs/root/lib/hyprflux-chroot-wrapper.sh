@@ -98,11 +98,11 @@ rotate_mirrors() {
 }
 
 pacman_retry() {
-    local attempt
-    for attempt in 1 2 3; do
+    local attempt attempts=5
+    for (( attempt=1; attempt<=attempts; attempt++ )); do
         if pacman "$@"; then return 0; fi
-        if (( attempt < 3 )); then
-            echo "[WARN] Package transaction failed; retrying ($attempt/3)..."
+        if (( attempt < attempts )); then
+            echo "[WARN] Package transaction failed; retrying (${attempt}/${attempts})..."
             if [[ -n "${RETRY_MIRRORLIST:-}" && -f "$RETRY_MIRRORLIST" ]]; then
                 rotate_mirrors "$RETRY_MIRRORLIST" \
                     || echo '[WARN] Could not rotate mirror priority.'
@@ -202,16 +202,51 @@ print('[OK] System D-Bus policies are well-formed.')
 DBUS_VALIDATE_EOF
 }
 
+configure_chaotic_aur() {
+    grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf \
+        && [[ -f /etc/pacman.d/chaotic-mirrorlist ]] && return 0
+    echo "==> Enabling Chaotic-AUR binary repository..."
+    local work fingerprint=3056513887B78AEB keyring mirrorlist
+    work=$(mktemp -d /tmp/chaotic-aur.XXXXXX) || return 1
+    if ! pacman-key --list-keys "$fingerprint" >/dev/null 2>&1; then
+        if ! timeout 60 pacman-key --recv-key "$fingerprint" --keyserver keyserver.ubuntu.com >/dev/null 2>&1; then
+            curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 60 \
+                "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${fingerprint}" \
+                -o "$work/key.asc" || { rm -rf "$work"; return 1; }
+            pacman-key --add "$work/key.asc" >/dev/null || { rm -rf "$work"; return 1; }
+        fi
+        pacman-key --lsign-key "$fingerprint" >/dev/null || { rm -rf "$work"; return 1; }
+    fi
+    keyring="$work/chaotic-keyring.pkg.tar.zst"
+    mirrorlist="$work/chaotic-mirrorlist.pkg.tar.zst"
+    curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+        -o "$keyring" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst \
+        || { rm -rf "$work"; return 1; }
+    curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+        -o "$mirrorlist" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst \
+        || { rm -rf "$work"; return 1; }
+    pacman -U --noconfirm "$keyring" "$mirrorlist" || { rm -rf "$work"; return 1; }
+    rm -rf "$work"
+    if ! grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf; then
+        printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n' >> /etc/pacman.conf
+    fi
+    pacman_retry -Sy || return 1
+}
+
 install_desktop_aur() {
     local attempt
     for attempt in 1 2 3; do
         if desktop_commands_present; then return 0; fi
-        run_stage 1800 su - "$TARGET_USER" -s /bin/bash -c \
-            'yay -S --needed --noconfirm waybar-git wlogout' </dev/null || true
+        if ! grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf; then
+            configure_chaotic_aur || true
+        fi
+        # waybar-git and wlogout are installed as prebuilt packages from the
+        # Chaotic-AUR binary repository, never compiled from source.
+        pacman_retry -S --needed --noconfirm waybar-git wlogout || true
         if desktop_commands_present; then return 0; fi
         rotate_mirrors "$RETRY_MIRRORLIST" || true
     done
-    echo '[ERROR] Required Waybar/wlogout installation failed.'
+    echo '[ERROR] Required Waybar/wlogout binary installation failed.'
     return 1
 }
 
@@ -318,13 +353,22 @@ visudo -cf /etc/sudoers.d/hyprflux-temp || exit 1
 recover_pacman_lock /var/lib/pacman/db.lck || exit 1
 for mirror in \
     'https://geo.mirror.pkgbuild.com/$repo/os/$arch' \
+    'https://fastly.mirror.pkgbuild.com/$repo/os/$arch' \
     'https://mirrors.mit.edu/archlinux/$repo/os/$arch' \
-    'https://mirror.rackspace.com/archlinux/$repo/os/$arch'; do
+    'https://mirror.rackspace.com/archlinux/$repo/os/$arch' \
+    'https://mirror.fcix.net/archlinux/$repo/os/$arch' \
+    'https://ftp.halifax.rwth-aachen.de/archlinux/$repo/os/$arch'; do
     grep -Fxq "Server = $mirror" /etc/pacman.d/mirrorlist \
         || printf 'Server = %s\n' "$mirror" >> /etc/pacman.d/mirrorlist
 done
 RETRY_MIRRORLIST=/etc/pacman.d/mirrorlist
-pacman_retry -Syu --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
+# Never run a full system upgrade here: cached build packages are already
+# current and -S --needed installs only what is missing, using the target
+# cache seeded from the ISO. The target has no sync database until -Sy runs
+# (pacstrap resolves packages without persisting it), so refresh metadata
+# first without upgrading installed packages.
+pacman_retry -Sy --noconfirm || { echo '[ERROR] Package database sync failed.'; exit 1; }
+pacman_retry -S --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
     kitty foot rofi swaync networkmanager pipewire pipewire-audio pipewire-pulse pipewire-alsa pipewire-jack wireplumber sof-firmware \
     xdg-desktop-portal-hyprland xdg-desktop-portal-gtk polkit hyprpolkitagent \
     xorg-xwayland zsh \
@@ -337,6 +381,10 @@ pacman_retry -Syu --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
     adwaita-fonts gsettings-desktop-schemas dconf papirus-icon-theme noto-fonts noto-fonts-emoji noto-fonts-cjk ttf-jetbrains-mono-nerd \
     otf-font-awesome mpv plymouth bc libspng \
     || { echo '[ERROR] Essential desktop package transaction failed.'; exit 1; }
+
+# Chaotic-AUR provides prebuilt binaries for AUR names (waybar-git, wlogout,
+# visual-studio-code-bin, ...) so packages download instead of compiling.
+configure_chaotic_aur || echo '[WARN] Chaotic-AUR setup failed; binary AUR packages may be unavailable.'
 
 # --- Pre-set shell to zsh (only if zsh is already installed) ---
 # zsh.sh in Phase A installs zsh; we set the shell after that runs.
@@ -609,6 +657,10 @@ export FONT_NAME="Adwaita Sans 11"
 export TERMINAL="kitty"
 export BROWSER="chromium"
 export WALLPAPER_REPO="https://github.com/ahmad9059/wallpapers-bank"
+if [[ -d /opt/hyprflux/wallpapers.git/objects ]]; then
+    chown -R "${TARGET_USER}:${TARGET_USER}" /opt/hyprflux/wallpapers.git
+    export WALLPAPER_REPO="/opt/hyprflux/wallpapers.git"
+fi
 export WALLPAPER_DIR="${TARGET_HOME}/Pictures/wallpapers"
 export BACKUP_DIR="${TARGET_HOME}/dotfiles_backup"
 export NVIM_CONFIG_DIR="${TARGET_HOME}/.config/nvim"
@@ -657,6 +709,9 @@ fi
 
 echo ""
 echo "    Phase B complete."
+
+# Cached wallpaper repository copied from the ISO only served module 12.
+rm -rf /opt/hyprflux/wallpapers.git
 
 validate_waybar "${TARGET_HOME}/.config/waybar" || exit 1
 # Desktop assets/setup belong to the pinned HyprFlux modules. Validate their
@@ -792,9 +847,20 @@ systemctl --user enable --now pipewire.socket || session_pending=1
 systemctl --user enable --now pipewire-pulse.socket || session_pending=1
 systemctl --user enable --now wireplumber.service || session_pending=1
 
+# Resolve the notification icon once so optional-app recovery notices are
+# branded like the first-boot completion notification.
+success_icon="$HOME/.local/share/icons/hyprflux-first-boot-success.svg"
+papirus_icon="/usr/share/icons/Papirus/24x24/actions/dialog-ok-apply.svg"
+notification_icon="dialog-ok-apply"
+if mkdir -p "$(dirname "$success_icon")" && [[ -r "$papirus_icon" ]] \
+    && sed 's/class="ColorScheme-Text"/class="ColorScheme-PositiveText"/g' \
+        "$papirus_icon" > "$success_icon"; then
+    notification_icon="$success_icon"
+fi
+
 # Never compile software or ask for sudo in a graphical autostart process.
 if [[ -s /var/log/hyprflux-installer/missing-applications.txt ]]; then
-    notify-send "HyprFlux" "Optional apps need attention; see /var/log/hyprflux-installer/missing-applications.txt" 2>/dev/null || true
+    notify-send --icon="$notification_icon" "HyprFlux" "Optional apps need attention; see /var/log/hyprflux-installer/missing-applications.txt" 2>/dev/null || true
 fi
 
 # Optional application recovery must not prevent session settings completing.
@@ -803,19 +869,9 @@ if [ "$session_pending" -eq 0 ]; then
     mkdir -p "$(dirname "$MARKER")"
     touch "$MARKER"
     rm -f "$HOME/.config/autostart/hyprflux-first-boot.desktop"
-    # Papirus' checkmark uses its neutral text color by default. Keep the
-    # packaged theme untouched; use its positive (green) palette in a local copy.
-    success_icon="$HOME/.local/share/icons/hyprflux-first-boot-success.svg"
-    papirus_icon="/usr/share/icons/Papirus/24x24/actions/dialog-ok-apply.svg"
-    notification_icon="dialog-ok-apply"
-    if mkdir -p "$(dirname "$success_icon")" && [[ -r "$papirus_icon" ]] \
-        && sed 's/class="ColorScheme-Text"/class="ColorScheme-PositiveText"/g' \
-            "$papirus_icon" > "$success_icon"; then
-        notification_icon="$success_icon"
-    fi
     notify-send --icon="$notification_icon" "HyprFlux" "First-boot setup complete!" 2>/dev/null || true
 else
-    notify-send "HyprFlux" "Session setup will retry next login; see ~/.local/state/hyprflux/first-boot.log" 2>/dev/null || true
+    notify-send --icon="$notification_icon" "HyprFlux" "Session setup will retry next login; see ~/.local/state/hyprflux/first-boot.log" 2>/dev/null || true
 fi
 FIRSTBOOT_EOF
 

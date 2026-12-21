@@ -183,14 +183,13 @@ INSTALL_USERNAME=fluxcheck
 INSTALL_PASSWORD=hyprflux-test-only
 INSTALL_BOOT_MODE=$(detect_boot_mode)
 INSTALL_HAS_NVIDIA=no
-step_profile
-[[ "$INSTALL_PROFILE" == "$test_profile" ]] || die 'Profile menu selected unexpected application bundle'
+[[ "$INSTALL_PROFILE" == full ]] || die 'Full application bundle must be the default'
 check_internet || die 'VM network unavailable'
 # The disposable VM uses the host RTC. Simulate only the user's acknowledgement;
 # run real bounded keyring preflight. Blocked-NTP interaction is a separate test.
 confirm_install_clock() { echo '==> Test fixture acknowledges host-supplied VM clock.'; }
-prepare_installation
 if [[ "${1:-}" == --resume ]]; then
+    prepare_installation
     # Only recover this harness's known, already-configured test installation.
     # Never rerun partitioning, mkfs, pacstrap, useradd or password setup.
     ROOT_PART=$(lsblk -nrpo NAME,PARTLABEL "$disk" | awk '$2 == "Root" {print $1}')
@@ -216,6 +215,7 @@ else
     else
         step_disk_auto
     fi
+    prepare_installation
     seed_test_package_cache
     step_base_install
     step_configure_system

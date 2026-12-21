@@ -39,7 +39,7 @@ INSTALL_DISK=""
 INSTALL_BOOT_MODE=""
 INSTALL_HAS_NVIDIA="no"
 INSTALL_NVIDIA_DRIVER="nouveau"
-INSTALL_PROFILE="desktop"
+INSTALL_PROFILE="full"
 HYPRFLUX_REF="74735688a2703a717694518b5699e79991c33a74"
 USE_SWAP=false
 SWAP_SIZE=0
@@ -149,8 +149,7 @@ step_welcome() {
     tui_print "  - Internet connection (repos are cloned during install)"
     tui_print "  - A disk to install to (will be formatted)"
     tui_print "  - x86_64 CPU, 4GB RAM minimum (8GB recommended)"
-    tui_print "  - At least 26 GiB disk space, plus any swap"
-    tui_print "    Full application bundle: at least 33 GiB, plus any swap"
+    tui_print "  - At least 33 GiB disk space, plus any swap"
     tui_print "  - Secure Boot disabled; 64-bit UEFI or legacy BIOS"
     tui_print ""
 
@@ -198,46 +197,6 @@ step_timezone() {
     else
         INSTALL_TIMEZONE="UTC"
     fi
-}
-
-# ============================================================================
-# Step 4: Keyboard Layout
-# ============================================================================
-step_keyboard() {
-    show_banner
-    set_status "Keyboard Layout"
-
-    local common=(
-        "us" "uk" "de" "fr" "es" "pt-latin1" "it" "br-abnt2"
-        "ru" "jp106" "kr" "pl" "se" "nl" "dvorak" "colemak"
-        "[Show all layouts...]"
-    )
-
-    local keymap
-    keymap=$(tui_menu "Select keyboard layout:" "${common[@]}") || cancel_installation
-
-    if [[ "$keymap" == "[Show all layouts...]" ]]; then
-        show_banner
-        set_status "Keyboard Layout"
-        keymap=$(localectl list-keymaps 2>/dev/null | tui_search "Keyboard") || cancel_installation
-    fi
-
-    INSTALL_KEYMAP="$keymap"
-    loadkeys "$INSTALL_KEYMAP" 2>/dev/null || true
-    # Linux console keymaps and XKB layouts are different namespaces.
-    INSTALL_XKB_VARIANT=""
-    case "$keymap" in
-        uk) INSTALL_XKB_LAYOUT=gb ;;
-        br-abnt2) INSTALL_XKB_LAYOUT=br ;;
-        pt-latin1) INSTALL_XKB_LAYOUT=pt ;;
-        jp106) INSTALL_XKB_LAYOUT=jp ;;
-        dvorak|colemak) INSTALL_XKB_LAYOUT=us; INSTALL_XKB_VARIANT="$keymap" ;;
-        us|de|fr|es|it|ru|kr|pl|se|nl) INSTALL_XKB_LAYOUT="$keymap" ;;
-        *)
-            INSTALL_XKB_LAYOUT=$(localectl list-x11-keymap-layouts | tui_search "Desktop XKB layout") \
-                || cancel_installation
-            ;;
-    esac
 }
 
 # ============================================================================
@@ -331,41 +290,6 @@ step_graphics() {
     esac
 }
 
-step_profile() {
-    show_banner
-    set_status "Application profile"
-    tui_print "Desktop: Fully configured HyprFlux desktop with browsers,"
-    tui_print "file manager, audio, networking, and everyday tools."
-    tui_print "Smaller and faster to install."
-    tui_print ""
-    tui_print "Full application bundle: Same desktop, plus additional editors,"
-    tui_print "chat, AI, and media applications. More downloads and longer"
-    tui_print "installation."
-    local choice
-    choice=$(tui_menu "Choose an application profile:" \
-        "Desktop (recommended; smaller and faster)" \
-        "Full application bundle") || exit 0
-    case "$choice" in
-        "Desktop"*) INSTALL_PROFILE=desktop ;;
-        "Full"*) INSTALL_PROFILE=full ;;
-        *) exit 0 ;;
-    esac
-}
-
-step_review() {
-    show_banner
-    set_status "Review installation settings"
-    tui_print "Hostname: $INSTALL_HOSTNAME"
-    tui_print "User: $INSTALL_USERNAME"
-    tui_print "Timezone: $INSTALL_TIMEZONE"
-    tui_print "Locale: $INSTALL_LOCALE (change after installation if needed)"
-    tui_print "Keyboard: console $INSTALL_KEYMAP / desktop $INSTALL_XKB_LAYOUT $INSTALL_XKB_VARIANT"
-    tui_print "Boot mode: $INSTALL_BOOT_MODE"
-    tui_print "Application profile: $INSTALL_PROFILE"
-    [[ "$INSTALL_HAS_NVIDIA" == yes ]] && tui_print "NVIDIA driver: $INSTALL_NVIDIA_DRIVER"
-    tui_yesno "Continue to disk setup? No disk has been erased yet." || exit 0
-}
-
 step_disk_auto() {
     INSTALL_RESELECT_DISK=false
     show_banner
@@ -413,6 +337,24 @@ step_disk_auto() {
 
     INSTALL_DISK=$(printf '%s' "$selection" | awk '{print $1}')
 
+    # Validate disk capacity up front so a too-small disk returns to the disk
+    # menu instead of aborting the installer. The chosen profile requires its
+    # root footprint plus the 1 GiB EFI partition.
+    local minimum_root_gib=25
+    [[ "$INSTALL_PROFILE" == full ]] && minimum_root_gib=32
+    local base_required_gib=$((minimum_root_gib + 1))
+    local disk_bytes disk_gib
+    disk_is_installable "$INSTALL_DISK" \
+        || { tui_error "Disk is mounted, read-only, or contains live media: ${INSTALL_DISK}"; INSTALL_RESELECT_DISK=true; return 0; }
+    disk_bytes=$(blockdev --getsize64 "$INSTALL_DISK" 2>/dev/null) \
+        || { tui_error "Could not read the size of ${INSTALL_DISK}. Select another disk."; INSTALL_RESELECT_DISK=true; return 0; }
+    disk_gib=$((disk_bytes / 1024 / 1024 / 1024))
+    if (( disk_bytes < base_required_gib * 1024 * 1024 * 1024 )); then
+        tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB. The ${INSTALL_PROFILE} profile needs at least ${base_required_gib} GiB (including the 1 GiB EFI partition). Select a larger disk or use Manual partitioning."
+        INSTALL_RESELECT_DISK=true
+        return 0
+    fi
+
     # Confirmation
     show_banner
     set_status "Confirm Disk"
@@ -424,23 +366,35 @@ step_disk_auto() {
         return 0
     fi
 
-    # Swap
+    # Swap (re-prompt until the swap size fits the selected disk)
     show_banner
     set_status "Swap Configuration"
     USE_SWAP=false
     SWAP_SIZE=0
+    local swap_gib=0 max_swap_gib=$((disk_gib - base_required_gib))
     tui_print "Swap is recommended for systems with less than 16GB RAM."
     tui_print ""
     if tui_yesno "Create a swap partition?"; then
-        USE_SWAP=true
-        # Validate: positive integer only (protects sgdisk from garbage input)
         while true; do
-            SWAP_SIZE=$(tui_input "Swap size (GB)" "4") || { INSTALL_RESELECT_DISK=true; return 0; }
-            [[ -z "$SWAP_SIZE" ]] && SWAP_SIZE="4"
-            if [[ "$SWAP_SIZE" =~ ^[1-9][0-9]{0,3}$ ]]; then
-                break
+            local swap_input
+            swap_input=$(tui_input "Swap size (GB)" "4") || { INSTALL_RESELECT_DISK=true; return 0; }
+            [[ -z "$swap_input" ]] && swap_input="4"
+            if ! [[ "$swap_input" =~ ^[1-9][0-9]{0,3}$ ]]; then
+                tui_error "Invalid swap size '${swap_input}' — enter a positive number (e.g. 4, 8, 16)."
+                continue
             fi
-            tui_error "Invalid swap size '${SWAP_SIZE}' — enter a positive number (e.g. 4, 8, 16)."
+            if (( swap_input > max_swap_gib )); then
+                if (( max_swap_gib > 0 )); then
+                    tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB and can fit at most ${max_swap_gib} GiB of swap for the ${INSTALL_PROFILE} profile. Enter ${max_swap_gib} or less."
+                else
+                    tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB: there is no room for swap beyond the ${base_required_gib} GiB system requirement. Cancel to continue without swap."
+                fi
+                continue
+            fi
+            SWAP_SIZE="$swap_input"
+            USE_SWAP=true
+            swap_gib=$((10#$SWAP_SIZE))
+            break
         done
     fi
 
@@ -448,13 +402,11 @@ step_disk_auto() {
     local part_prefix
     part_prefix=$(get_part_prefix "$INSTALL_DISK")
 
-    disk_is_installable "$INSTALL_DISK" || die "Disk is mounted, read-only, or contains live media: $INSTALL_DISK"
-    local disk_bytes swap_gib=0 minimum_root_gib=25
-    [[ "$INSTALL_PROFILE" == full ]] && minimum_root_gib=32
-    disk_bytes=$(blockdev --getsize64 "$INSTALL_DISK")
-    [[ "$USE_SWAP" == true ]] && swap_gib=$((10#$SWAP_SIZE))
-    (( disk_bytes >= (minimum_root_gib + swap_gib + 1) * 1024 * 1024 * 1024 )) \
-        || die "Disk needs at least $((minimum_root_gib + 1)) GiB plus the requested swap space for this profile."
+    if (( disk_bytes < (minimum_root_gib + swap_gib + 1) * 1024 * 1024 * 1024 )); then
+        tui_error "Disk ${INSTALL_DISK} is too small for ${SWAP_SIZE} GiB of swap with the ${INSTALL_PROFILE} profile. Select a larger disk or a smaller swap size."
+        INSTALL_RESELECT_DISK=true
+        return 0
+    fi
 
     start_progress "Partitioning ${INSTALL_DISK}..."
 
@@ -735,7 +687,7 @@ prepare_installation() {
     INSTALL_PREFLIGHT_READY=false
     confirm_install_clock
     while true; do
-        start_progress "Checking package signing keys before disk setup..."
+        start_progress "Checking package signing keys before base installation..."
         local ready=false
         if configure_parallel_downloads /etc/pacman.conf >> "$PROGRESS_LOG" 2>&1 \
             && refresh_mirrors >> "$PROGRESS_LOG" 2>&1 \
@@ -749,7 +701,7 @@ prepare_installation() {
             return 0
         fi
         show_banner
-        log_warn "Signing-key preflight failed or timed out. No automatic disk changes have been made."
+        log_warn "Signing-key preflight failed or timed out before base installation."
         local choice
         choice=$(tui_menu "Check connectivity and date/time. Logs: ${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}" \
             "Retry preflight" "Open shell" "Cancel installation") || cancel_installation
@@ -762,7 +714,7 @@ prepare_installation() {
 }
 
 step_base_install() {
-    [[ "${INSTALL_PREFLIGHT_READY:-false}" == true ]] || die "Package signing-key preflight must pass before disk setup."
+    [[ "${INSTALL_PREFLIGHT_READY:-false}" == true ]] || die "Package signing-key preflight must pass before base installation."
     local metrics_started=$SECONDS metrics_received
     metrics_received=$(network_received_bytes)
     # Prepare mirror list and vconsole before starting progress
@@ -1221,6 +1173,14 @@ step_install_hyprflux() {
     chmod 755 "${MOUNT_POINT}/root/hyprflux-chroot-wrapper.sh"
     cp "${SCRIPT_DIR}/lib/run-stage.py" "${MOUNT_POINT}/root/hyprflux-run-stage.py"
 
+    # Expose the ISO's cached wallpaper repository to the chroot module; it is
+    # cloned into the target user's Pictures folder without network access.
+    if [[ -d /opt/hyprflux/wallpapers.git/objects ]]; then
+        mkdir -p "${MOUNT_POINT}/opt/hyprflux"
+        rm -rf "${MOUNT_POINT}/opt/hyprflux/wallpapers.git"
+        cp -a /opt/hyprflux/wallpapers.git "${MOUNT_POINT}/opt/hyprflux/wallpapers.git"
+    fi
+
     show_banner
     set_status "Installing HyprFlux (packages, config, themes)..."
     tui_print "This takes 20-60 minutes depending on internet speed."
@@ -1252,8 +1212,17 @@ step_install_hyprflux() {
 
     if [[ $wrapper_status -ne 0 ]]; then
         show_banner
-        tui_error "HyprFlux installation failed (exit ${wrapper_status})."
-        tui_print "Full log: ${wrapper_log}"
+        local failure_detail
+        failure_detail=$(grep -aE '^\[ERROR\]|^\[WARN\]|^error:' "$wrapper_log" 2>/dev/null | tail -5 || true)
+        if [[ -n "$failure_detail" ]]; then
+            tui_error "HyprFlux installation failed (exit ${wrapper_status}).
+
+${failure_detail}
+
+Full log: ${wrapper_log}"
+        else
+            tui_error "HyprFlux installation failed (exit ${wrapper_status}). Full log: ${wrapper_log}"
+        fi
         die "HyprFlux installation failed. See ${wrapper_log}"
     fi
 
@@ -1433,14 +1402,11 @@ main() {
     check_network          # Step 0
     step_welcome           # Step 1
     step_timezone          # Step 2
-    step_keyboard          # Step 4
     step_hostname          # Step 5
     step_user              # Step 6
     step_graphics          # Hardware-specific driver choice before touching disk
-    step_profile           # Required desktop vs extended application bundle
-    step_review            # Confirm collected settings before destructive steps
-    prepare_installation   # Bounded signing-key/clock check BEFORE any automatic wipe
     step_disk              # Step 7
+    prepare_installation   # Bounded signing-key/clock check after disk setup, before pacstrap
     step_base_install      # Step 8
     step_configure_system  # Step 9
     step_install_hyprflux  # Step 10

@@ -592,7 +592,8 @@ class InstallerTests(unittest.TestCase):
             subprocess.run(["bash", "-c", script], env=env, check=True, timeout=10)
             self.assertFalse(marker.exists())
             self.assertTrue(entry.exists())
-            self.assertNotIn('--icon=', (home / 'notification-args').read_text())
+            self.assertIn('--icon=', (home / 'notification-args').read_text())
+            self.assertIn('Session setup will retry next login', (home / 'notification-args').read_text())
             env["FAIL_SESSION"] = "0"
             subprocess.run(["bash", "-c", script], env=env, check=True, timeout=10)
             self.assertTrue(marker.exists())
@@ -603,6 +604,42 @@ class InstallerTests(unittest.TestCase):
             self.assertIn('class="ColorScheme-Text"', papirus.read_text())
             self.assertIn(f'--icon={icon}', (home / 'notification-args').read_text())
             self.assertIn('First-boot setup complete!', (home / 'notification-args').read_text())
+        self.assertIn('notify-send --icon="$notification_icon" "HyprFlux" "Optional apps need attention',
+                      wrapper)
+
+    def test_wallpaper_repo_is_cached_and_used_from_iso(self):
+        build = (ROOT / 'build.sh').read_text()
+        self.assertIn('scripts/fetch-wallpapers.sh', build)
+        self.assertIn('HYPRFLUX_CACHE_WALLPAPERS', build)
+        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        self.assertIn('/opt/hyprflux/wallpapers.git/objects', installer)
+        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        self.assertIn('export WALLPAPER_REPO="/opt/hyprflux/wallpapers.git"', wrapper)
+        self.assertIn('rm -rf /opt/hyprflux/wallpapers.git', wrapper)
+        # Exercise the cache builder against a local repository, no network.
+        with tempfile.TemporaryDirectory(prefix='hyprflux-wallpapers-test-') as temp:
+            source = Path(temp) / 'source'
+            source.mkdir()
+            (source / 'wallpaper.png').write_bytes(b'fixture wallpaper')
+            env = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
+            def git(*args):
+                subprocess.run(['git', '-C', str(source), *args], env=env, check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            git('init', '-q')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+            cache = Path(temp) / 'wallpapers.git'
+            result = subprocess.run(['bash', str(ROOT / 'scripts/fetch-wallpapers.sh'),
+                                     str(cache), str(source)], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            tree = subprocess.check_output(
+                ['git', '--git-dir', str(cache), 'ls-tree', '-r', '--name-only', 'HEAD'],
+                text=True, env=env)
+            self.assertIn('wallpaper.png', tree)
+            clone = Path(temp) / 'clone'
+            subprocess.run(['git', 'clone', '-q', str(cache), str(clone)], env=env, check=True)
+            self.assertEqual((clone / 'wallpaper.png').read_bytes(), b'fixture wallpaper')
 
     def test_wrapper_cleanup_runs_on_failure(self):
         wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
@@ -643,7 +680,7 @@ class InstallerTests(unittest.TestCase):
             calls=0
             pacman() { calls=$((calls + 1)); return 1; }
             if pacman_retry -Syu test-package; then exit 1; fi
-            [[ $calls == 3 ]]
+            [[ $calls == 5 ]]
         ''')
 
     def test_only_clean_pinned_checkout_is_reused(self):
@@ -763,17 +800,14 @@ exit "$VERIFY_RESULT"
         with self.assertRaises(ValueError):
             module.key_for("\x1b")
 
-    def test_application_profile_choice_is_explicit(self):
+    def test_application_profile_is_fixed_to_full_without_a_menu(self):
+        source = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        main = source.split('main() {', 1)[1]
+        self.assertNotIn('step_profile', main)
+        self.assertNotIn('step_profile()', source)
+        self.assertIn('INSTALL_PROFILE="full"', source)
         self.check_bash('''
             source airootfs/root/hyprflux-install.sh
-            show_banner() { :; }
-            set_status() { :; }
-            tui_print() { :; }
-            tui_menu() { echo 'Desktop (recommended; smaller and faster)'; }
-            step_profile
-            [[ $INSTALL_PROFILE == desktop ]] || exit 1
-            tui_menu() { echo 'Full application bundle'; }
-            step_profile
             [[ $INSTALL_PROFILE == full ]]
         ''')
 
@@ -781,6 +815,11 @@ exit "$VERIFY_RESULT"
         wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
         ensure = "install_desktop_aur() {" + wrapper.split("install_desktop_aur() {", 1)[1].split("\n}", 1)[0] + "\n}"
         self.assertLess(wrapper.index("install_desktop_aur || exit 1"), wrapper.index('run_as_user "${INSTALL_SCRIPTS}/01-hypr-pkgs.sh"'))
+        self.assertIn("configure_chaotic_aur() {", wrapper)
+        self.assertIn("pacman_retry -S --needed --noconfirm waybar-git wlogout", wrapper)
+        self.assertNotIn("yay -S --needed --noconfirm waybar-git", wrapper)
+        self.assertIn("pacman-key --lsign-key", wrapper)
+        self.assertIn("[chaotic-aur]", wrapper)
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             marker = Path(temp) / "desktop-present"
             self.check_bash(ensure + f'''
@@ -788,8 +827,9 @@ exit "$VERIFY_RESULT"
                 RETRY_MIRRORLIST=fixture
                 calls=0
                 desktop_commands_present() {{ [[ -f {str(marker)!r} ]]; }}
+                configure_chaotic_aur() {{ :; }}
                 rotate_mirrors() {{ :; }}
-                run_stage() {{
+                pacman_retry() {{
                     calls=$((calls + 1))
                     if (( calls >= 2 )); then touch {str(marker)!r}; return 0; fi
                     return 1
@@ -800,7 +840,7 @@ exit "$VERIFY_RESULT"
                 [[ $calls == 2 ]] || exit 1
                 rm -f {str(marker)!r}
                 calls=0
-                run_stage() {{ calls=$((calls + 1)); return 1; }}
+                pacman_retry() {{ calls=$((calls + 1)); return 1; }}
                 if install_desktop_aur; then exit 1; fi
                 [[ $calls == 3 ]]
             ''')

@@ -47,17 +47,17 @@ Only desktop-session settings are deferred to first login. Failed optional
 applications are listed in `/var/log/hyprflux-installer/missing-applications.txt`
 for manual recovery; first login never silently compiles software or requests sudo.
 
-### Application profiles
+### Application profile
 
-- **Desktop (default):** configured Hyprland, Waybar, Rofi, browsers, file manager,
-  audio, networking, fonts and desktop tools, without the extended application bundle.
-- **Full:** the same required desktop plus the upstream editor, chat, AI, media
-  and extended font collections. Extra downloads and AUR builds take longer.
+The installer no longer prompts for a profile. **Full** is the fixed default: the
+configured Hyprland, Waybar, Rofi, browsers, file manager, audio, networking,
+fonts and desktop tools, plus the upstream editor, chat, AI, media and extended
+font collections. Extra downloads and AUR builds take longer.
 
-Both profiles install required desktop components before optional applications
-and fail if critical desktop validation fails. The selected profile is recorded
-in `/etc/hyprflux-install-profile`. These changes require a newly built ISO;
-see `tests/STATUS.md` for current verification limits.
+Required desktop components are installed before optional applications, and the
+installation fails if critical desktop validation fails. `/etc/hyprflux-install-profile`
+records `full`. These changes require a newly built ISO; see `tests/STATUS.md` for
+current verification limits.
 
 ## Key Features
 

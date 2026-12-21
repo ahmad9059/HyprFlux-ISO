@@ -93,10 +93,11 @@ class AuditFixTests(unittest.TestCase):
                 [[ ! -e {str(report)!r} ]]
             ''')
 
-    def test_keyring_preflight_is_bounded_before_disk_setup(self):
+    def test_keyring_preflight_is_bounded_after_disk_setup_before_install(self):
         source = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         main = source.split('main() {', 1)[1]
-        self.assertLess(main.index('prepare_installation'), main.index('step_disk '))
+        self.assertLess(main.index('step_disk '), main.index('prepare_installation'))
+        self.assertLess(main.index('prepare_installation'), main.index('step_base_install'))
         service = (ROOT / 'airootfs/etc/systemd/system/pacman-init.service').read_text()
         self.assertNotIn('time-sync.target', service)
         self.assertIn('TimeoutStartSec=120s', service)
@@ -136,11 +137,16 @@ class AuditFixTests(unittest.TestCase):
             mirrors.write_text('# No active servers in fresh live environment\n')
             self.check(f'''
                 source airootfs/root/lib/common.sh
-                timeout() {{ [[ $1 == 45 && $2 == reflector ]]; return 124; }}
+                timeout() {{ [[ $1 == 25 && $2 == reflector ]]; return 124; }}
                 refresh_mirrors {str(mirrors)!r}
             ''')
-            self.assertEqual(mirrors.read_text(),
-                             'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n')
+            self.assertEqual(mirrors.read_text().splitlines(), [
+                'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch',
+                'Server = https://fastly.mirror.pkgbuild.com/$repo/os/$arch',
+                'Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch',
+                'Server = https://mirrors.mit.edu/archlinux/$repo/os/$arch',
+                'Server = https://mirror.fcix.net/archlinux/$repo/os/$arch',
+            ])
 
     def test_preflight_failure_cancels_cleanly_without_wiping(self):
         result = self.check('''

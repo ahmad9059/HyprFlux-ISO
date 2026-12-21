@@ -320,7 +320,8 @@ list_disks() {
 
 # Pacstrap uses the LIVE pacman configuration; the build-time profile config
 # and later target configuration do not enable concurrent base downloads.
-# Change only this option, leaving signatures, repositories and timeouts intact.
+# Keep pacman's default low-speed timeout so a stalled mirror fails over to
+# the next server instead of hanging the transaction.
 configure_parallel_downloads() {
     local configuration="$1" candidate
     candidate=$(mktemp "${configuration}.XXXXXX") || return 1
@@ -359,8 +360,8 @@ setup_mirrors() {
 refresh_mirrors() {
     local destination="${1:-/etc/pacman.d/mirrorlist}" candidate
     candidate=$(mktemp "${destination}.XXXXXX") || return 1
-    if timeout 45 reflector --latest 20 --protocol https --sort rate \
-        --download-timeout 3 --save "$candidate" \
+    if timeout 25 reflector --latest 20 --protocol https --sort rate \
+        --download-timeout 5 --save "$candidate" \
         && grep -Eq '^[[:space:]]*Server[[:space:]]*=' "$candidate"; then
         chmod 644 "$candidate"
         mv -f "$candidate" "$destination"
@@ -369,6 +370,15 @@ refresh_mirrors() {
         printf 'Mirror ranking unavailable; keeping existing mirrors.\n'
     fi
     if ! grep -Eq '^[[:space:]]*Server[[:space:]]*=' "$destination"; then
-        printf 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n' > "$destination"
+        # Fresh live images ship an all-commented mirrorlist. Offer several
+        # independent mirrors so concurrent downloads/failures do not depend
+        # on a single host.
+        printf '%s\n' \
+            'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' \
+            'Server = https://fastly.mirror.pkgbuild.com/$repo/os/$arch' \
+            'Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch' \
+            'Server = https://mirrors.mit.edu/archlinux/$repo/os/$arch' \
+            'Server = https://mirror.fcix.net/archlinux/$repo/os/$arch' \
+            > "$destination"
     fi
 }

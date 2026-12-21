@@ -14,7 +14,8 @@ command -v docker >/dev/null || { echo 'Docker is required.' >&2; exit 1; }
 docker build --pull -t hyprflux-iso-builder - < "$ROOT/tests/Dockerfile.builder"
 docker run --rm --privileged \
     -e "HYPRFLUX_PACKAGE_CACHE=$cache_source" \
-    -e "HYPRFLUX_CACHE_LIMIT_MIB=${HYPRFLUX_CACHE_LIMIT_MIB:-2048}" \
+    -e "HYPRFLUX_CACHE_LIMIT_MIB=${HYPRFLUX_CACHE_LIMIT_MIB:-4096}" \
+    -e "HYPRFLUX_PREFETCH_PACKAGES=${HYPRFLUX_PREFETCH_PACKAGES:-1}" \
     -e "HYPRFLUX_COMPRESSION=${HYPRFLUX_COMPRESSION:-xz}" \
     -v "$ROOT:/project" \
     -v hyprflux-pacman-cache:/var/cache/pacman/pkg \

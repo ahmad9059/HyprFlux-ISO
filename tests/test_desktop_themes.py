@@ -25,9 +25,14 @@ class DesktopThemeTests(unittest.TestCase):
 
     def test_iso_validates_desktop_output_without_owning_theme_setup(self):
         wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
-        transaction = wrapper.split('pacman_retry -Syu --needed --noconfirm hyprland', 1)[1].split('||', 1)[0]
+        transaction = wrapper.split('pacman_retry -S --needed --noconfirm hyprland', 1)[1].split('||', 1)[0]
         self.assertNotIn('qt6-5compat', transaction)
         self.assertIn('foot --check-config || exit 1', wrapper)
+        # Metadata sync is required before -S, but never upgrade cached packages.
+        sync = wrapper.index('pacman_retry -Sy --noconfirm')
+        install = wrapper.index('pacman_retry -S --needed --noconfirm hyprland')
+        self.assertLess(sync, install)
+        self.assertNotIn('pacman_retry -Syu', wrapper)
         audit = wrapper.split('pacman -Qk hyprland', 1)[1].split('|| critical_failed=1', 1)[0]
         self.assertIn('qt6-5compat', audit)
 

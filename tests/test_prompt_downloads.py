@@ -53,25 +53,20 @@ class PromptDownloadTests(unittest.TestCase):
                 result = bash(f'MOUNT_POINT={temp!r}\n' + assertion)
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
-    def test_both_profile_descriptions_and_menu_choices_are_preserved(self):
-        result = self.check_bash('''
-            source airootfs/root/hyprflux-install.sh
-            show_banner() { :; }
-            set_status() { :; }
-            tui_print() { printf '%s\\n' "$*"; }
-            tui_menu() { printf 'Desktop (recommended; smaller and faster)'; }
-            step_profile
-            [[ $INSTALL_PROFILE == desktop ]]
-            tui_menu() { printf 'Full application bundle'; }
-            step_profile
-            [[ $INSTALL_PROFILE == full ]]
-        ''')
-        self.assertIn('Smaller and faster to install.', result.stdout)
-        self.assertIn('Full application bundle: Same desktop, plus additional editors,', result.stdout)
-        self.assertIn('chat, AI, and media applications. More downloads and longer', result.stdout)
+    def test_wizard_removes_keyboard_profile_review_menus_and_defaults(self):
+        source = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        main = source.split('main() {', 1)[1]
+        for removed in ('step_keyboard', 'step_profile', 'step_review'):
+            self.assertNotIn(removed, main)
+            self.assertNotIn(f'{removed}()', source)
+        self.assertIn('INSTALL_PROFILE="full"', source)
+        self.assertIn('INSTALL_KEYMAP="us"', source)
+        self.assertIn('INSTALL_XKB_LAYOUT="us"', source)
+        self.assertLess(main.index('step_disk '), main.index('prepare_installation'))
+        self.assertLess(main.index('prepare_installation'), main.index('step_base_install'))
 
     def test_required_prompt_cancellation_exits_cleanly_before_next_step(self):
-        for step in ('step_timezone', 'step_keyboard', 'step_hostname', 'step_user'):
+        for step in ('step_timezone', 'step_hostname', 'step_user'):
             with self.subTest(step=step):
                 result = self.check_bash('''
                     source airootfs/root/hyprflux-install.sh
@@ -129,6 +124,7 @@ class PromptDownloadTests(unittest.TestCase):
                     show_banner() { :; }
                     set_status() { :; }
                     disk_is_installable() { return 0; }
+                    blockdev() { echo 42949672960; }
                     lsblk() { printf '/dev/fixture 40G Fixture\\n'; }
                     tui_menu() { printf '/dev/fixture (40G) Fixture'; }
                     start_progress() { exit 41; }
@@ -138,6 +134,64 @@ class PromptDownloadTests(unittest.TestCase):
                     step_disk_auto
                     [[ $INSTALL_RESELECT_DISK == true ]]
                 ''')
+
+    def test_too_small_automatic_disk_shows_error_and_returns_to_disk_menu(self):
+        result = self.check_bash('''
+            source airootfs/root/hyprflux-install.sh
+            show_banner() { :; }
+            set_status() { :; }
+            log_warn() { :; }
+            disk_is_installable() { return 0; }
+            lsblk() { printf '/dev/fixture 20G Fixture\\n'; }
+            tui_menu() { printf '/dev/fixture (20G) Fixture'; }
+            blockdev() { echo 21474836480; }
+            tui_error() { printf 'SHOWN_ERROR=%s\\n' "$*"; }
+            sgdisk() { echo UNSAFE_SGDISK; return 99; }
+            wipefs() { echo UNSAFE_WIPEFS; return 99; }
+            tui_yesno() { return 1; }
+            INSTALL_PROFILE=desktop
+            step_disk_auto
+            [[ $INSTALL_RESELECT_DISK == true ]]
+        ''')
+        self.assertIn('SHOWN_ERROR=', result.stdout)
+        self.assertIn('20 GiB', result.stdout)
+        self.assertIn('at least 26 GiB', result.stdout)
+        self.assertNotIn('UNSAFE_SGDISK', result.stdout)
+        self.assertNotIn('UNSAFE_WIPEFS', result.stdout)
+
+    def test_swap_size_too_large_for_disk_is_reprompted_not_fatal(self):
+        result = self.check_bash('''
+            source airootfs/root/hyprflux-install.sh
+            show_banner() { :; }
+            set_status() { :; }
+            log_warn() { :; }
+            disk_is_installable() { return 0; }
+            lsblk() { printf '/dev/fixture 30G Fixture\\n'; }
+            tui_menu() { printf '/dev/fixture (30G) Fixture'; }
+            blockdev() { echo 32212254720; }
+            marker=$(mktemp)
+            rm -f "$marker"
+            trap 'rm -f "$marker"' EXIT
+            tui_input() {
+                if [[ " $* " == *" Type 'yes' "* ]]; then printf yes; return 0; fi
+                if [[ ! -e "$marker" ]]; then touch "$marker"; printf 8; else printf 4; fi
+            }
+            tui_yesno() { return 0; }
+            tui_error() { printf 'SHOWN_ERROR=%s\\n' "$*"; }
+            start_progress() { PROGRESS_LOG=$(mktemp); printf 'REACHED_PARTITIONING\\n'; }
+            stop_progress() { :; }
+            sgdisk() { return 17; }
+            wipefs() { return 0; }
+            die() { printf 'DIED=%s\\n' "$*"; exit 42; }
+            INSTALL_PROFILE=desktop
+            set +e
+            ( step_disk_auto )
+            status=$?
+            set -e
+            [[ $status == 42 ]]
+        ''')
+        self.assertIn('can fit at most 4 GiB', result.stdout)
+        self.assertIn('REACHED_PARTITIONING', result.stdout)
 
     def test_parallel_download_configuration_is_atomic_and_idempotent(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -150,6 +204,7 @@ class PromptDownloadTests(unittest.TestCase):
             ''')
             text = config.read_text()
             self.assertEqual(text.count('ParallelDownloads'), 1)
+            self.assertNotIn('DisableDownloadTimeout', text)
             self.assertIn('SigLevel = Required DatabaseOptional', text)
             self.assertIn('ParallelDownloads = 5\n[core]', text)
             self.assertIn('Include = /etc/pacman.d/mirrorlist', text)

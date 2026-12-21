@@ -78,6 +78,14 @@ if findmnt -rn -o TARGET | awk -v root="$WORK_DIR" \
     exit 1
 fi
 
+if [[ "${HYPRFLUX_CACHE_WALLPAPERS:-1}" == 1 ]]; then
+    if ! bash "${SCRIPT_DIR}/scripts/fetch-wallpapers.sh" \
+        "${SCRIPT_DIR}/airootfs/opt/hyprflux/wallpapers.git" \
+        "${HYPRFLUX_WALLPAPER_REPO:-https://github.com/ahmad9059/wallpapers-bank}"; then
+        echo '==> WARNING: Could not cache wallpapers; installer will clone them online.' >&2
+    fi
+fi
+
 echo "==> Cleaning previous build artifacts..."
 rm -rf "${WORK_DIR}"
 mkdir -p "${OUT_DIR}"
@@ -91,6 +99,13 @@ if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" || "$HYPRFLUX_COMPRESSION" == zstd ]]; th
         cp -a -- "${SCRIPT_DIR}/${entry}" "${STAGED_PROFILE}/"
     done
     if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" ]]; then
+        if [[ "${HYPRFLUX_PREFETCH_PACKAGES:-1}" == 1 ]]; then
+            echo '==> Prefetching live, base and HyprFlux desktop packages into cache...'
+            python3 "${SCRIPT_DIR}/scripts/prefetch-packages.py" \
+                --cache "$HYPRFLUX_PACKAGE_CACHE" \
+                --config "${SCRIPT_DIR}/pacman.conf" \
+                --root "${SCRIPT_DIR}"
+        fi
         # Sync metadata into an EMPTY isolated database. Do not partially
         # upgrade or change the native build host's installed/sync databases.
         mkdir -p "${STAGED_PROFILE}/cache-db/local" "${STAGED_PROFILE}/cache-db/sync"
@@ -102,7 +117,7 @@ if [[ -n "${HYPRFLUX_PACKAGE_CACHE:-}" || "$HYPRFLUX_COMPRESSION" == zstd ]]; th
             > "${STAGED_PROFILE}/repository-packages.txt"
         python3 "${SCRIPT_DIR}/airootfs/root/lib/package-cache.py" stage \
             "$HYPRFLUX_PACKAGE_CACHE" "${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache" \
-            --limit-mib "${HYPRFLUX_CACHE_LIMIT_MIB:-2048}" \
+            --limit-mib "${HYPRFLUX_CACHE_LIMIT_MIB:-4096}" \
             --repository-list "${STAGED_PROFILE}/repository-packages.txt"
         cp "${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache/manifest.json" \
             "${OUT_DIR}/package-cache-manifest.json"

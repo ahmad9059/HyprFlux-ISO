@@ -90,7 +90,7 @@ def main():
     parser.add_argument("--render-node", type=Path, help="EGL render device (otherwise probe available devices)")
     parser.add_argument("--disk-bus", choices=("virtio", "scsi", "sata", "nvme"), default="virtio")
     parser.add_argument("--swap", type=int, default=0, help="Swap GiB for full-install testing (0-8)")
-    parser.add_argument("--profile", choices=("desktop", "full"), help="Application profile (new installs default to desktop)")
+    parser.add_argument("--profile", choices=("desktop", "full"), help="Application profile (new installs default to full)")
     parser.add_argument("--embedded", action="store_true", help="Test the ISO's embedded installer, not hot-loaded installer scripts (new installs only)")
     parser.add_argument("--package-cache", type=Path, help="Read-only host package cache to seed into the disposable target (normal pacman signature checks still apply)")
     parser.add_argument("--manual-layout", action="store_true", help="Use a prepared GPT manual-partition fixture and real manual validation (new install, no swap)")
@@ -163,7 +163,7 @@ def main():
         import tempfile
         state = Path(tempfile.mkdtemp(prefix="bios-" if args.bios else "uefi-", dir=base))
         run("qemu-img", "create", "-f", "qcow2", str(state / "disk.qcow2"), "40G")
-        args.profile = args.profile or "desktop"
+        args.profile = args.profile or "full"
         args.memory = args.memory or 6144
         metadata = {"bios": args.bios, "disk_bus": args.disk_bus, "profile": args.profile, "embedded": args.embedded, "layout": "manual-gpt" if args.manual_layout else "automatic", "memory_mib": args.memory, "offline": args.offline, "no_ntp": args.no_ntp, "password_login": args.password_login}
         metadata["ipv4_network"] = args.ipv4_network

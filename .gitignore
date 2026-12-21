@@ -13,9 +13,10 @@ aur/repo/
 aur/build/
 aur/logs/
 
-# Downloaded assets (fetched by prepare-assets.sh at build time)
+# Downloaded assets (fetched by build scripts at build time)
 airootfs/usr/share/icons/Bibata-Modern-Classic/
 airootfs/usr/share/icons/hicolor/
+airootfs/opt/hyprflux/wallpapers.git/
 
 # OpenCode / agent config
 .agents/
