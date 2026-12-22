@@ -111,10 +111,11 @@ _tui_fit_font() {
   if (( width > height )); then font=$width width=$height height=$font; fi
   read -r font scale <<< "$(_tui_font_for "$((columns * width))" "$((rows * height))")"
   (( scale == 2 )) && double=(-d)
-  # ter-i is the CP437 set: the logo needs its double-line box glyphs. A kernel
+  # ter-i is the CP437 set: the logo needs its double-line box glyphs. "b" is the
+  # bold weight, the normal one looks thin on large screens. A kernel
   # without very large font support still gets the biggest regular size.
-  setfont "${double[@]}" "ter-i${font}n" 2>/dev/null \
-    || setfont ter-i32n 2>/dev/null || true
+  setfont "${double[@]}" "ter-i${font}b" 2>/dev/null \
+    || setfont ter-i32b 2>/dev/null || true
 }
 
 TERM_WIDTH=80
@@ -628,15 +629,18 @@ _stage_percent() {
     /^copying \([0-9]+%\)/ { match($0, /[0-9]+/); copied = substr($0, RSTART, RLENGTH) }
     /^Packages? \([0-9]+\)/ && !total { match($0, /[0-9]+/); total = substr($0, RSTART, RLENGTH) }
     /^installing / { installed++ }
+    # Hooks run after the last package and can take as long as a third of the install.
+    installed && /^\( *[0-9]+\/[0-9]+\)/ { split(substr($0, 2), hook, /[\/)]/); hooks = hook[1] / hook[2] }
     /Phase 0:/ { desktop = 1 }
     /Phase A:/ { mark = 42 }
     /^\[A[0-9]+\]/ { step = substr($0, 3) + 0; mark = step < 5 ? 42 : 80 + step / 2.5 }
     # The long step: its package count is not known in advance.
-    step == 4 && /successfully installed|is already installed/ { added++; mark = 42 + 38 * added / (added + 20) }
+    step == 4 && /^installing |^\( *[0-9]+\/[0-9]+\)|successfully installed|is already installed/ { added++; mark = 42 + 38 * added / (added + 20) }
     /^ +\[B\] [0-9]+/ { step = 0; mark = 86 + $2 * 13 / 16 }
     END {
-      done = total ? installed * 100 / total : copied + 0
-      if (done > 100) done = 100
+      packages = total ? installed / total : 0
+      if (packages > 1) packages = 1
+      done = total ? packages * 80 + hooks * 20 : copied + 0
       if (desktop) done = mark ? mark : done * .42
       printf "%d", done
     }' "$1" 2>/dev/null

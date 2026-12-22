@@ -76,7 +76,7 @@ class PresentationTests(unittest.TestCase):
             tui_draw
         ''')
         self.assertEqual(re.findall(r'CALL (.*)', output),
-                         ['setfont ter-i28n', 'setfont -d ter-i20n', 'setfont -d ter-i28n', 'setfont ter-i24n'])
+                         ['setfont ter-i28b', 'setfont -d ter-i20b', 'setfont -d ter-i28b', 'setfont ter-i24b'])
 
     def test_start_waits_for_the_real_console_after_a_quiet_boot(self):
         output = self.check('''
@@ -88,7 +88,7 @@ class PresentationTests(unittest.TestCase):
         ''')
         # Something visible to the kernel, not to the user, comes before the font.
         self.assertLess(output.index('\x1b[0;30;40m.'), output.index('CALL'))
-        self.assertEqual(re.findall(r'CALL (.*)', output), ['setfont -d ter-i20n'])
+        self.assertEqual(re.findall(r'CALL (.*)', output), ['setfont -d ter-i20b'])
 
     def test_cyan_is_only_the_logo_the_prompt_and_the_progress_bar(self):
         frames = '''
@@ -186,10 +186,11 @@ class PresentationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / 'log'
             packages = 'Package (4)  New Version\ninstalling a...\ninstalling b...\n'
-            for text, percent in (('nothing yet\n', 0), (packages, 50),
+            for text, percent in (('nothing yet\n', 0), (packages, 40),
+                                  (packages + 'installing c...\ninstalling d...\n( 5/10) Updating icon theme caches...\n', 90),
                                   ('copying (0%) a.pkg.tar.zst\ncopying (37%) firefox-133.0-1-x86_64.pkg.tar.zst\n', 37),
-                                  (packages + 'Package (9)\ninstalling c...\ninstalling d...\ninstalling e...\n', 100),
-                                  ('==> Phase 0: Setup\n' + packages, 21),
+                                  (packages + 'Package (9)\ninstalling c...\ninstalling d...\ninstalling e...\n', 80),
+                                  ('==> Phase 0: Setup\n' + packages, 16),
                                   ('==> Phase 0: Setup\n==> Phase A: base\n[A8] Bluetooth\n', 83),
                                   ('==> Phase 0: Setup\n[A4] Desktop\n' + '[OK] Package x has been successfully installed!\n' * 20, 61),
                                   ('==> Phase 0: Setup\n    [B] 16-hardware-detect.sh...\n', 99)):
