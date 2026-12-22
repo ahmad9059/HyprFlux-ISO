@@ -108,15 +108,14 @@ def wizard_answers(swap, manual=""):
         (b"Install HyprFlux", enter),
         (b"type to search", b"utc"), (b"> utc", enter),
         (b"Is this time correct?", enter),
-        (b"Computer name", enter),
-        (b"Username", b"fluxcheck"), (b"> fluxcheck", enter),
-        (b"For fluxcheck and root.", b"hyprflux-test-only"), (("•" * 18).encode(), enter),
+        (b"Username", b"flux"), (b"> flux", enter),
+        (b"For flux and root.", b"hyprflux-test-only"), (("•" * 18).encode(), enter),
         (b"Repeat password", b"hyprflux-test-only"), (("•" * 18).encode(), enter),
         *disk,
-        # Change the computer name from the review, then install.
+        # Complete the username from the review, then install.
         (b"Ready to install", down * 2 + enter),
-        (b"Computer name", b"hyprflux-test"), (b"> hyprflux-test", enter),
-        (b"Computer   hyprflux-test", enter),
+        (b"> flux", b"check"), (b"> fluxcheck", enter),
+        (b"Username   fluxcheck", enter),
         *start,
     ]
 
@@ -127,7 +126,7 @@ def preview_walk(qmp, state):
     shots.mkdir()
     for number, (name, keys) in enumerate((
         ("welcome", ""), ("timezone", "ret"), ("timezone-search", "l o n d"), ("clock", "ret"),
-        ("hostname", "ret"), ("username", "ret"), ("username-error", "2 ret"),
+        ("username", "ret"), ("username-error", "2 ret"),
         ("password", "home delete f l u x ret"), ("password-repeat", "p w ret"), ("graphics", "p w ret"),
         ("disk", "ret"), ("swap", "ret"), ("review", "ret"), ("erase", "ret"), ("erase-yes", "left"),
         ("progress", "ret"), ("complete", ""), ("failure", "ret"),

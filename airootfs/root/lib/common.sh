@@ -60,14 +60,6 @@ die() {
 # Validation
 # ============================================================================
 
-# Hostname: starts with letter, alphanumeric + hyphens, max 63 chars.
-# "localhost" is rejected — it would collide with the loopback hostname
-# entry that the installer writes to /etc/hosts.
-validate_hostname() {
-    local name="$1"
-    [[ "$name" =~ ^[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] && [[ "${name,,}" != "localhost" ]]
-}
-
 # Username: starts with lowercase letter, lowercase + digits + underscore/hyphen, max 32.
 # "root" and any existing system account are rejected — useradd would fail
 # or hijack an existing account (nobody, dbus, uuidd, ...).

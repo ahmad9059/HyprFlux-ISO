@@ -196,18 +196,6 @@ confirm_install_clock() {
     done
 }
 
-step_hostname() {
-    local value="$INSTALL_HOSTNAME"
-    [[ "$value" != hyprflux ]] || value=""
-    while true; do
-        tui_screen "Computer name"
-        value=$(tui_input "hyprflux" "$value") || return $?
-        value="${value//[[:space:]]/}"
-        if validate_hostname "$value"; then INSTALL_HOSTNAME="$value"; return 0; fi
-        tui_error "Use letters, numbers and hyphens. Start with a letter."
-    done
-}
-
 step_username() {
     local value="$INSTALL_USERNAME"
     while true; do
@@ -357,7 +345,6 @@ step_review() {
         fi
         local -a rows=(
             "Timezone   ${INSTALL_TIMEZONE}"
-            "Computer   ${INSTALL_HOSTNAME}"
             "Username   ${INSTALL_USERNAME}"
             "Password   ••••••••"
         )
@@ -371,7 +358,6 @@ step_review() {
         choice=$(tui_menu "$selected" "${rows[@]}" "" "Install") || return $?
         case "$choice" in
             Timezone*) step=step_timezone ;;
-            Computer*) step=step_hostname ;;
             Username*) step=step_username ;;
             Password*) step=step_password ;;
             Graphics*) step=step_graphics ;;
@@ -398,7 +384,7 @@ confirm_erase() {
 run_wizard() {
     local -a steps=(step_welcome step_timezone)
     if ! clock_is_synchronized; then steps+=(confirm_install_clock); fi
-    steps+=(step_hostname step_username step_password)
+    steps+=(step_username step_password)
     if [[ "$INSTALL_HAS_NVIDIA" == yes ]]; then steps+=(step_graphics); fi
     steps+=(step_disk step_swap step_review)
     local position=0 direction=1 status

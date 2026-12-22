@@ -50,7 +50,7 @@ class PromptDownloadTests(unittest.TestCase):
             self.assertNotIn(command, wizard)
 
     def test_required_prompt_cancellation_exits_cleanly_before_next_step(self):
-        for step in ('step_timezone', 'step_hostname', 'step_username', 'step_password'):
+        for step in ('step_timezone', 'step_username', 'step_password'):
             with self.subTest(step=step):
                 result = self.check_bash('''
                     source airootfs/root/hyprflux-install.sh
@@ -60,7 +60,7 @@ class PromptDownloadTests(unittest.TestCase):
                     timedatectl() { [[ $1 == show ]] && echo yes || printf UTC; }
                     tui_confirm() { return 0; }
                     tui_search() { cat >/dev/null; answer step_timezone UTC; }
-                    tui_input() { if [[ ${1:-} == hyprflux ]]; then answer step_hostname box; else answer step_username fluxfixture; fi; }
+                    tui_input() { answer step_username fluxfixture; }
                     tui_password() { answer step_password secret; }
                     step_disk() { printf 'WRONGLY_CONTINUED\\n'; exit 0; }
                     answer() { [[ $1 == "$stop" ]] && return 130; printf '%s' "$2"; }
@@ -73,7 +73,7 @@ class PromptDownloadTests(unittest.TestCase):
             source airootfs/root/hyprflux-install.sh
             timedatectl() { echo yes; }
             rounds=0
-            for name in step_welcome step_timezone step_hostname step_username step_password step_swap step_review; do
+            for name in step_welcome step_timezone step_username step_password step_swap step_review; do
                 eval "$name() { return 0; }"
             done
             step_disk() {
@@ -89,7 +89,7 @@ class PromptDownloadTests(unittest.TestCase):
         result = self.check_bash('''
             source airootfs/root/hyprflux-install.sh
             timedatectl() { echo yes; }
-            for name in step_welcome step_timezone step_hostname step_username step_password; do
+            for name in step_welcome step_timezone step_username step_password; do
                 eval "$name() { return 0; }"
             done
             visits=0

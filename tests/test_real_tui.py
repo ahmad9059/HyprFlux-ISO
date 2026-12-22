@@ -35,7 +35,7 @@ printf '\\nRESULT=%s;STATUS=0\\n' "$INSTALL_TIMEZONE|$INSTALL_HOSTNAME|$INSTALL_
 # Reaches the review with /dev/sda and the suggested 4 GB of swap.
 TO_REVIEW = [
     ('Install HyprFlux', ENTER), ('Timezone', b'rome'), ('> rome', ENTER),
-    ('Computer name', ENTER), ('Username', b'flux'), ('> flux', ENTER),
+    ('Username', b'flux'), ('> flux', ENTER),
     ('Password', b'pw'), ('> ••', ENTER), ('Repeat password', b'pw'), ('> ••', ENTER),
     ('Where should', ENTER), ('Swap', ENTER),
 ]
@@ -191,8 +191,8 @@ class RealInputTests(unittest.TestCase):
         self.assertIn('Installation cancelled', output)
 
     def test_wizard_goes_back_and_keeps_answers(self):
-        output = self.drive(WIZARD, TO_REVIEW[:7] + [
-            ('> ••', ESCAPE), ('> flux', b'y'), ('> fluxy', ENTER)] + TO_REVIEW[6:] + [
+        output = self.drive(WIZARD, TO_REVIEW[:6] + [
+            ('> ••', ESCAPE), ('> flux', b'y'), ('> fluxy', ENTER)] + TO_REVIEW[5:] + [
             ('Ready to install', ESCAPE), ('Swap', ESCAPE), ('Where should', UP),
             ('Partition manually', ENTER), ('Manual', ESCAPE), ('Partition manually', ENTER),
             ('Manual', ENTER)])
@@ -201,9 +201,9 @@ class RealInputTests(unittest.TestCase):
     def test_wizard_review_edits_one_answer_and_returns(self):
         output = self.drive(WIZARD, TO_REVIEW + [
             ('Ready to install', DOWN), ('Install', DOWN), ('Install', ENTER),
-            ('Computer name', b'box'), ('> box', ENTER), ('Computer   box', ENTER),
+            ('> flux', b'y'), ('> fluxy', ENTER), ('Username   fluxy', ENTER),
             ('Erase /dev/sda?', LEFT), ('Yes, erase', ENTER)])
-        self.assertIn('|box|flux|', output)
+        self.assertIn('|hyprflux|fluxy|', output)
 
     def test_wizard_explains_a_disk_that_is_too_small(self):
         output = self.drive(WIZARD, TO_REVIEW[:-2] + [

@@ -426,8 +426,6 @@ class InstallerTests(unittest.TestCase):
         self.check_bash('''
             set -e
             source airootfs/root/lib/common.sh
-            for name in hyprflux laptop-1 A a1; do validate_hostname "$name"; done
-            for name in localhost -pc pc- 'a.b' ''; do ! validate_hostname "$name"; done
             validate_password 'a $ ! ` quote"'
             for pass in '' 'a:b' $'a\nb' $'a\rb'; do ! validate_password "$pass"; done
             ! validate_username root
