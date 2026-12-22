@@ -110,6 +110,18 @@ class PackageCacheTests(unittest.TestCase):
         self.assertTrue((self.staged / self.name).exists())
         self.assertFalse((self.staged / name).exists())
 
+    def test_seed_reports_every_package_for_the_progress_bar(self):
+        import contextlib
+        import io
+        for name in ('aaa-1-1-any.pkg.tar.zst', 'aaa-1-1-any.pkg.tar.zst.sig'):
+            (self.source / name).write_bytes(b'x' * 16)
+        self.cache.stage(self.source, self.staged, 10**6, {'linux': '1.0-1', 'aaa': '1-1'})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.cache.seed(self.staged, self.target, 0)
+        lines = [line for line in output.getvalue().splitlines() if line.startswith('copying ')]
+        self.assertEqual([line.split()[1] for line in lines], ['(0%)', '(50%)'])
+
     def test_seed_metrics_report_bytes_and_do_not_claim_network_savings(self):
         import json
         self.stage()

@@ -77,11 +77,33 @@ def latest_iso(directory):
     return max(candidates, key=lambda path: (path.stat().st_mtime_ns, str(path)), default=None)
 
 
-def wizard_answers(swap):
-    """(text on screen, keys) for a complete installation with a review edit."""
-    down, left, enter = b"\x1b[B", b"\x1b[D", b"\r"
-    # Swap starts on 4 GB; the list is No swap, 2, 4, ...
-    swap_keys = {0: b"\x1b[H", 2: b"\x1b[A", 4: b""}[swap]
+def manual_commands(device, bios):
+    """What a person types into the installer's own partitioning shell."""
+    part = f"/dev/{device}" + ("p" if device[-1].isdigit() else "")
+    first = "-n1:0:+1M -t1:ef02" if bios else "-n1:0:+1G -t1:ef00"
+    commands = [f"sgdisk -o {first} -n2:0:+2G -t2:8200 -n3:0:0 -t3:8300 /dev/{device}", "udevadm settle",
+                f"mkswap {part}2 && swapon {part}2", f"mkfs.ext4 -qF {part}3", f"mount {part}3 /mnt/archinstall"]
+    if not bios:
+        commands += [f"mkfs.vfat -F32 {part}1", f"mount --mkdir {part}1 /mnt/archinstall/boot"]
+    return "; ".join([*commands, "exit"])
+
+
+def wizard_answers(swap, manual=""):
+    """(text on screen, keys) for a complete installation with a review edit.
+
+    MANUAL holds shell commands for the manual partitioning route.
+    """
+    up, down, left, enter = b"\x1b[A", b"\x1b[B", b"\x1b[D", b"\r"
+    if manual:
+        # The last entry of the disk list; the shell opens after the review.
+        disk = [(b"Where should HyprFlux be installed?", up + enter)]
+        start = [(b"Create and mount these", enter), (b"]# ", manual.encode() + enter)]
+    else:
+        # Swap starts on 4 GB; the list is No swap, 2, 4, ...
+        swap_keys = {0: b"\x1b[H", 2: up, 4: b""}[swap]
+        disk = [(b"Where should HyprFlux be installed?", enter), (b"Recommended below", swap_keys + enter)]
+        # The erase question starts on "No".
+        start = [(b"Everything on this disk will be lost.", left + enter)]
     return [
         (b"Install HyprFlux", enter),
         (b"type to search", b"utc"), (b"> utc", enter),
@@ -90,14 +112,12 @@ def wizard_answers(swap):
         (b"Username", b"fluxcheck"), (b"> fluxcheck", enter),
         (b"For fluxcheck and root.", b"hyprflux-test-only"), (("•" * 18).encode(), enter),
         (b"Repeat password", b"hyprflux-test-only"), (("•" * 18).encode(), enter),
-        (b"Where should HyprFlux be installed?", enter),
-        (b"Recommended below", swap_keys + enter),
+        *disk,
         # Change the computer name from the review, then install.
         (b"Ready to install", down * 2 + enter),
         (b"Computer name", b"hyprflux-test"), (b"> hyprflux-test", enter),
         (b"Computer   hyprflux-test", enter),
-        # The erase question starts on "No".
-        (b"Everything on this disk will be lost.", left + enter),
+        *start,
     ]
 
 
@@ -157,8 +177,8 @@ def main():
         args.offline = True
     if args.wizard and args.swap not in (0, 2, 4):
         parser.error("--wizard supports --swap 0, 2 or 4")
-    if args.wizard and (not args.install or args.manual_layout or args.package_cache):
-        parser.error("--wizard requires a plain new --install")
+    if args.wizard and (not args.install or args.package_cache):
+        parser.error("--wizard requires a new --install without --package-cache")
     if args.resolution and not (args.tui_preview and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.resolution)):
         parser.error("--resolution needs --tui-preview and WIDTHxHEIGHT")
     if args.tui_preview and (args.install or args.resume or args.boot or args.network_diagnostics):
@@ -384,7 +404,8 @@ def main():
             login_sent = False
             reboot_prompt_at = None
             reboot_confirmation_sent = False
-            wizard = wizard_answers(args.swap) if args.wizard else []
+            manual = manual_commands(devices[args.disk_bus], args.bios) if args.manual_layout else ""
+            wizard = wizard_answers(args.swap, manual) if args.wizard else []
             while time.monotonic() < deadline:
                 if (args.install and not args.boot and reboot_prompt_at is not None
                         and not reboot_confirmation_sent

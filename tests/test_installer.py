@@ -675,7 +675,7 @@ def apply(path, monitor):
         self.assertLess(installer.index('run_wizard  '), installer.index('INSTALL_START_SECONDS=$SECONDS'))
         self.assertLess(installer.index('INSTALL_START_SECONDS=$SECONDS'),
                         installer.index('    partition_disk\n'))
-        self.assertIn('start_progress "Building boot image" 92 97', installer)
+        self.assertIn('start_progress "Building boot image" 93 97', installer)
         self.assertIn('arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh &&', installer)
         self.assertIn('>> "$initramfs_log" 2>&1 || initramfs_status=$?', installer)
         self.assertIn('Installed in ${elapsed_text}.', installer)
@@ -697,6 +697,25 @@ def apply(path, monitor):
             [[ $(format_duration 3661) == '1h 01m 01s' ]]
             [[ $(format_duration bad) == 0s ]]
         ''')
+
+    def test_cached_assets_are_copied_once_and_named_in_the_log(self):
+        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        code = installer.split("    # Expose the ISO's cached wallpaper/assets", 1)[1].split('\n', 2)[2]
+        code = code.split('    stop_progress', 1)[0]
+        with tempfile.TemporaryDirectory() as temp:
+            iso, target, log = Path(temp) / 'iso', Path(temp) / 'target', Path(temp) / 'log'
+            for name in ('wallpapers.git/objects/a', 'assets/icons/b', 'assets/nvim-data/lazy/c', 'assets/hyprflux-src/d'):
+                (iso / name).parent.mkdir(parents=True)
+                (iso / name).write_text(name)
+            (iso / 'assets/key.asc').write_text('key')
+            for quote in ' "':
+                code = code.replace(quote + '/opt/hyprflux/', f'{quote}{iso}/')
+            # A repeated run replaces the copies instead of nesting them.
+            self.check_bash(f'copy() {{\n{code}\n}}\nMOUNT_POINT={target} PROGRESS_LOG={log}\ncopy\ncopy\n')
+            copied = {str(path.relative_to(target / 'opt/hyprflux')) for path in target.rglob('*') if path.is_file()}
+            self.assertEqual(copied, {'wallpapers.git/objects/a', 'assets/icons/b', 'assets/nvim-data/lazy/c', 'assets/key.asc'})
+            self.assertEqual(log.read_text().splitlines()[:4], [
+                'copying (0%) wallpapers.git', 'copying (25%) icons', 'copying (50%) key.asc', 'copying (75%) nvim-data'])
 
     def test_wallpaper_repo_is_cached_and_used_from_iso(self):
         build = (ROOT / 'build.sh').read_text()

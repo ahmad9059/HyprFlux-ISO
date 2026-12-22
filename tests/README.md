@@ -381,7 +381,9 @@ python3 tests/qemu-smoke.py --install --wizard --offline --swap 4 path/to.iso
 guest and saves every screen in `screens/`; add `--embedded` for the UI inside the
 ISO. Its progress data is synthetic and it installs nothing. `--install --wizard`
 answers the ISO's own questions over the serial console, edits one answer in the
-review, confirms the erase and performs the complete installation.
+review, confirms the erase and performs the complete installation. Add
+`--manual-layout --swap 0` to choose "Partition manually" instead and type the
+commands into the installer's shell.
 
 The installer does not prompt for locale: it defaults to `en_US.UTF-8`, which
 users may change after installation. Automated installs check target locale

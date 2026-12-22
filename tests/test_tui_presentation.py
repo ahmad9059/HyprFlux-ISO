@@ -187,9 +187,11 @@ class PresentationTests(unittest.TestCase):
             log = Path(directory) / 'log'
             packages = 'Package (4)  New Version\ninstalling a...\ninstalling b...\n'
             for text, percent in (('nothing yet\n', 0), (packages, 50),
+                                  ('copying (0%) a.pkg.tar.zst\ncopying (37%) firefox-133.0-1-x86_64.pkg.tar.zst\n', 37),
                                   (packages + 'Package (9)\ninstalling c...\ninstalling d...\ninstalling e...\n', 100),
-                                  ('==> Phase 0: Setup\n' + packages, 37),
-                                  ('==> Phase 0: Setup\n==> Phase A: base\n[A8] Bluetooth\n', 79),
+                                  ('==> Phase 0: Setup\n' + packages, 21),
+                                  ('==> Phase 0: Setup\n==> Phase A: base\n[A8] Bluetooth\n', 83),
+                                  ('==> Phase 0: Setup\n[A4] Desktop\n' + '[OK] Package x has been successfully installed!\n' * 20, 61),
                                   ('==> Phase 0: Setup\n    [B] 16-hardware-detect.sh...\n', 99)):
                 with self.subTest(text=text):
                     log.write_text(text)
@@ -202,7 +204,7 @@ class PresentationTests(unittest.TestCase):
         self.assertGreater(len(ranges), 10)
         self.assertEqual((ranges[0][0], ranges[-1][1]), (0, 100))
         for (_, end), (start, stop) in zip(ranges, ranges[1:]):
-            self.assertLessEqual(end, start if start != 12 else 12)
+            self.assertLessEqual(end, start)
             self.assertLessEqual(start, stop)
 
     def test_progress_command_failure_is_not_hidden(self):

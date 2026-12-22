@@ -620,20 +620,24 @@ _paint_progress_base() {
   _TUI_PROGRESS_SIZE="$TERM_HEIGHT $TERM_WIDTH"
 }
 
-# How far the running stage has got (0-100), read from its own output: pacman's
-# installed/total package count, then the desktop wrapper's phase markers.
+# How far the running stage has got (0-100), read from its own output: bytes copied
+# from the ISO, pacman's installed/total package count, or the desktop wrapper's
+# phase markers.
 _stage_percent() {
   awk '
+    /^copying \([0-9]+%\)/ { match($0, /[0-9]+/); copied = substr($0, RSTART, RLENGTH) }
     /^Packages? \([0-9]+\)/ && !total { match($0, /[0-9]+/); total = substr($0, RSTART, RLENGTH) }
     /^installing / { installed++ }
     /Phase 0:/ { desktop = 1 }
-    /Phase A:/ { mark = 75 }
-    /^\[A[0-9]+\]/ { mark = 75 + substr($0, 3) / 2 }
-    /^ +\[B\] [0-9]+/ { mark = 84 + $2 * 15 / 16 }
+    /Phase A:/ { mark = 42 }
+    /^\[A[0-9]+\]/ { step = substr($0, 3) + 0; mark = step < 5 ? 42 : 80 + step / 2.5 }
+    # The long step: its package count is not known in advance.
+    step == 4 && /successfully installed|is already installed/ { added++; mark = 42 + 38 * added / (added + 20) }
+    /^ +\[B\] [0-9]+/ { step = 0; mark = 86 + $2 * 13 / 16 }
     END {
-      done = total ? installed * 100 / total : 0
+      done = total ? installed * 100 / total : copied + 0
       if (done > 100) done = 100
-      if (desktop) done = mark ? mark : done * .75
+      if (desktop) done = mark ? mark : done * .42
       printf "%d", done
     }' "$1" 2>/dev/null
 }

@@ -771,7 +771,7 @@ step_base_install() {
 
     # Seed the target cache, not the RAM-backed live overlay. This cache remains
     # available to pacstrap and all later upstream HyprFlux pacman transactions.
-    start_progress "Preparing packages" 5 12
+    start_progress "Copying packages" 5 17
     local offline_cache=false
     if offline_package_cache_available; then
         offline_cache=true
@@ -812,13 +812,13 @@ step_base_install() {
 
         if [[ $retry_count -gt 1 && "$offline_cache" != true ]]; then
             # Refresh mirrors between retries
-            start_progress "Refreshing mirrors" 12
+            start_progress "Refreshing mirrors" 17
             refresh_mirrors >> "$PROGRESS_LOG" 2>&1
             cp /etc/pacman.d/mirrorlist "${MOUNT_POINT}/etc/pacman.d/mirrorlist"
             stop_progress
         fi
 
-        start_progress "Installing base system" 12 32
+        start_progress "Installing base system" 17 28
 
         set +e
         if [[ "$offline_cache" == true ]]; then
@@ -874,7 +874,7 @@ step_base_install() {
 # Step 9: Configure Base System (arch-chroot)
 # ============================================================================
 step_configure_system() {
-    start_progress "Configuring system" 32 40
+    start_progress "Configuring system" 28 33
 
     set +e
     (
@@ -1148,7 +1148,7 @@ step_install_hyprflux() {
     fi
 
     # Clone the merged HyprFlux repository (base-installer + base-dots inside)
-    start_progress "Installing HyprFlux" 40 41
+    start_progress "Installing HyprFlux" 33 34
 
     set +e
     (
@@ -1222,9 +1222,9 @@ step_install_hyprflux() {
 
     printf 'HYPRFLUX_REF=%s\n' "$HYPRFLUX_REF" > "${MOUNT_POINT}/etc/hyprflux-install-release"
 
-    run_with_progress "Installing HyprFlux" 41 41 arch-chroot "$MOUNT_POINT" chown -R \
+    run_with_progress "Installing HyprFlux" 34 34 arch-chroot "$MOUNT_POINT" chown -R \
         "${INSTALL_USERNAME}:${INSTALL_USERNAME}" "/home/${INSTALL_USERNAME}"
-    start_progress "Installing HyprFlux" 41 92
+    start_progress "Installing HyprFlux" 34 40
 
     # Copy the chroot wrapper into the target and run it. It orchestrates:
     #   Phase A: base-installer install scripts (packages, yay, AUR, zsh...)
@@ -1244,17 +1244,24 @@ step_install_hyprflux() {
 
     # Expose the ISO's cached wallpaper/assets repositories to the chroot
     # modules; they clone/install locally without network access.
-    if [[ -d /opt/hyprflux/wallpapers.git/objects ]]; then
-        mkdir -p "${MOUNT_POINT}/opt/hyprflux"
-        rm -rf "${MOUNT_POINT}/opt/hyprflux/wallpapers.git"
-        cp -a /opt/hyprflux/wallpapers.git "${MOUNT_POINT}/opt/hyprflux/wallpapers.git"
-    fi
-    if [[ -d /opt/hyprflux/assets ]]; then
-        mkdir -p "${MOUNT_POINT}/opt/hyprflux"
-        rm -rf "${MOUNT_POINT}/opt/hyprflux/assets"
-        cp -a /opt/hyprflux/assets "${MOUNT_POINT}/opt/hyprflux/assets"
-        rm -rf "${MOUNT_POINT}/opt/hyprflux/assets/hyprflux-src"
-    fi
+    local -a assets=()
+    local asset index target
+    if [[ -d /opt/hyprflux/wallpapers.git/objects ]]; then assets+=(wallpapers.git); fi
+    for asset in /opt/hyprflux/assets/*; do
+        # The HyprFlux source is already in the new home directory.
+        if [[ -e "$asset" && "$asset" != */hyprflux-src ]]; then assets+=("assets/${asset##*/}"); fi
+    done
+    for index in "${!assets[@]}"; do
+        asset=${assets[$index]}
+        target="${MOUNT_POINT}/opt/hyprflux/${asset}"
+        printf 'copying (%d%%) %s\n' "$((index * 100 / ${#assets[@]}))" "${asset##*/}" >> "$PROGRESS_LOG"
+        rm -rf "$target"
+        mkdir -p "${target%/*}"
+        cp -a "/opt/hyprflux/${asset}" "$target"
+    done
+
+    stop_progress
+    start_progress "Installing HyprFlux" 40 93
 
     if [[ -s "$wrapper_log" ]]; then
         local previous_log
@@ -1306,7 +1313,7 @@ step_install_hyprflux() {
     # regardless of intermediate package/module rebuilds. Run inside the same
     # centered progress screen so mkinitcpio/GRUB output never breaks the layout.
     local initramfs_log initramfs_status=0
-    start_progress "Building boot image" 92 97
+    start_progress "Building boot image" 93 97
     initramfs_log="$PROGRESS_LOG"
     {
         arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh &&

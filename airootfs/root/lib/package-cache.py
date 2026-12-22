@@ -140,13 +140,19 @@ def seed(source, destination, reserve, report=None):
     copied = 0
     copied_bytes = 0
     skipped_existing = 0
+    total_bytes = sum(entry['size'] for entry in expected.values()) or 1
+    seen_bytes = 0
     try:
         for package_name, package_entry, sig_name, sig_entry in pairs:
+            needed = package_entry['size'] + sig_entry['size']
+            # Gigabytes from a USB drive take minutes: the installer's progress
+            # bar reads the percentage from this line.
+            print(f'copying ({seen_bytes * 100 // total_bytes}%) {package_name}', flush=True)
+            seen_bytes += needed
             # Never overwrite packages/signatures downloaded by pacstrap or a retry.
             if os.path.lexists(destination / package_name) or os.path.lexists(destination / sig_name):
                 skipped_existing += 1
                 continue
-            needed = package_entry['size'] + sig_entry['size']
             if shutil.disk_usage(destination.parent).free < needed + reserve:
                 print('Package-cache seed stopped: preserving target free-space reserve.')
                 break
