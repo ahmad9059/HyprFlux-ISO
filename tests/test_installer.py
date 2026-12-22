@@ -86,7 +86,7 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(any(row['boot_pass'] for row in module.recorded_results(base, 'expected')))
 
     def test_batch_upstream_scripts_get_working_terminal_environment(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         run = "run_as_user() {" + wrapper.split("run_as_user() {", 1)[1].split("\n}", 1)[0] + "\n}"
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             script = Path(temp) / 'upstream.sh'
@@ -96,7 +96,6 @@ class InstallerTests(unittest.TestCase):
                 TARGET_HOME={temp!r}
                 ARCH_HYPR_DIR={temp!r}
                 TARGET_USER=fixture
-                INSTALL_PROFILE=desktop
                 FAILED_COMPONENTS=()
                 run_stage() {{ shift; "$@"; }}
                 su() {{ bash -c "${{@: -1}}"; }}
@@ -105,7 +104,7 @@ class InstallerTests(unittest.TestCase):
             ''')
 
     def test_audio_is_verified_offline_and_runtime_activation_remains_first_login(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         self.assertNotIn('run_as_user "${INSTALL_SCRIPTS}/pipewire.sh"', wrapper)
         self.assertNotIn('run_as_user "${INSTALL_SCRIPTS}/02-Final-Check.sh"', wrapper)
         self.assertIn('pacman -Q pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber sof-firmware', wrapper)
@@ -113,23 +112,34 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('systemctl --user enable --now wireplumber.service || session_pending=1', wrapper)
         self.assertIn('cliphist kvantum rofi imagemagick swaync wl-clipboard kitty hypridle hyprlock', wrapper)
 
-    def test_resume_does_not_claim_original_embedded_image_acceptance(self):
-        module = smoke_module()
-        original = dict(embedded=True, profile='desktop', bios=False, layout='manual-gpt')
-        resumed = module.resumed_machine(original, 'full')
-        self.assertFalse(resumed['embedded'])
-        self.assertTrue(resumed['resumed'])
-        self.assertEqual(resumed['profile'], 'full')
-        self.assertEqual(resumed['layout'], 'manual-gpt')
-        self.assertTrue(original['embedded'])
-        self.assertEqual(original['profile'], 'desktop')
-
     def test_theme_module_runs_upstream_without_iso_rewriting(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         self.assertNotIn('prepare_iso_theme_module', wrapper)
         self.assertNotIn('ISO_THEME_MODULE', wrapper)
         self.assertIn('module_script="$module"', wrapper)
         self.assertIn('source \\"${module_script}\\"', wrapper)
+
+    def test_graphics_drivers_follow_the_detected_cards(self):
+        cases = (
+            ((), ''),
+            ((('0x030000', '0x1af4', '0x1050'),), ''),                                         # Virtual machine
+            ((('0x030000', '0x10de', '0x2882'),), 'nvidia'),                                   # RTX 4060
+            ((('0x030000', '0x10de', '0x1e02'),), 'nvidia'),                                   # First Turing card
+            ((('0x030000', '0x10de', '0x1b80'),), 'nouveau'),                                  # GTX 1080
+            ((('0x030000', '0x10de', '0x1b80'), ('0x030000', '0x10de', '0x2882')), 'nouveau'),
+            ((('0x030000', '0x1002', '0x744c'), ('0x040300', '0x10de', '0x22be')), 'amd'),     # Not an audio device
+            ((('0x038000', '0x1002', '0x1638'), ('0x030200', '0x10de', '0x2520')), 'nvidia amd'),
+            ((('0x030000', '0x8086', '0x46a6'), ('0x030200', '0x10de', '0x25a0')), 'nvidia intel'),
+        )
+        for cards, expected in cases:
+            with self.subTest(cards=cards), tempfile.TemporaryDirectory(prefix='hyprflux-test-') as temp:
+                for index, values in enumerate(cards):
+                    device = Path(temp) / f'0000:0{index}:00.0'
+                    device.mkdir()
+                    for name, value in zip(('class', 'vendor', 'device'), values):
+                        (device / name).write_text(value + '\n')
+                result = bash(f'set -euo pipefail; source airootfs/root/lib/common.sh; detect_drivers {temp!r}')
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, expected), result.stderr)
 
     def test_installed_profile_and_missing_application_report_are_explicit(self):
         script = (ROOT / "tests/guest-install.sh").read_text()
@@ -139,10 +149,9 @@ class InstallerTests(unittest.TestCase):
             root = Path(temp)
             (root / 'etc').mkdir()
             (root / 'etc/hyprflux-install-profile').write_text('full\n')
-            prefix = f'set -euo pipefail; MOUNT_POINT={temp!r}; INSTALL_PROFILE=full; '
+            prefix = f'set -euo pipefail; MOUNT_POINT={temp!r}; '
             result = bash(prefix + report)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('HYPRFLUX_INSTALLED_PROFILE=full', result.stdout)
             self.assertIn('HYPRFLUX_OPTIONAL_MISSING_NONE', result.stdout)
             missing = root / 'var/log/hyprflux-installer/missing-applications.txt'
             missing.parent.mkdir(parents=True)
@@ -150,7 +159,8 @@ class InstallerTests(unittest.TestCase):
             result = bash(prefix + report)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('HYPRFLUX_OPTIONAL_MISSING_BEGIN\nexample-app\nanother-app\nHYPRFLUX_OPTIONAL_MISSING_END', result.stdout)
-            result = bash(prefix.replace('INSTALL_PROFILE=full', 'INSTALL_PROFILE=desktop') + report)
+            (root / 'etc/hyprflux-install-profile').write_text('desktop\n')
+            result = bash(prefix + report)
             self.assertNotEqual(result.returncode, 0)
 
     def test_manual_fixture_calls_real_manual_step_and_restores_shell_commands(self):
@@ -165,27 +175,6 @@ class InstallerTests(unittest.TestCase):
             if declare -F bash >/dev/null; then exit 1; fi
             [[ $(declare -f tui_button) == *'exit 9'* ]]
         ''')
-
-    def test_package_seed_copies_only_archives_without_overwriting_local_cache(self):
-        script = (ROOT / "tests/guest-install.sh").read_text()
-        copy = "copy_test_package_cache() {" + script.split("copy_test_package_cache() {", 1)[1].split("\n}", 1)[0] + "\n}"
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            source = Path(temp) / 'source'
-            target = Path(temp) / 'target'
-            source.mkdir()
-            target.mkdir()
-            (source / 'one.pkg.tar.zst').write_bytes(b'package fixture')
-            (source / 'one.pkg.tar.zst.sig').write_bytes(b'signature fixture')
-            (source / 'keep.pkg.tar.xz').write_bytes(b'shared old data')
-            (target / 'keep.pkg.tar.xz').write_bytes(b'local cache preserved')
-            (source / 'partial.pkg.tar.zst.part').write_bytes(b'incomplete')
-            (source / 'link.pkg.tar.zst').symlink_to('one.pkg.tar.zst')
-            self.check_bash(copy + f'\ncopy_test_package_cache {str(source)!r} {str(target)!r}')
-            self.assertEqual((target / 'one.pkg.tar.zst').read_bytes(), b'package fixture')
-            self.assertEqual((target / 'one.pkg.tar.zst.sig').read_bytes(), b'signature fixture')
-            self.assertEqual((target / 'keep.pkg.tar.xz').read_bytes(), b'local cache preserved')
-            self.assertFalse((target / 'partial.pkg.tar.zst.part').exists())
-            self.assertFalse((target / 'link.pkg.tar.zst').exists())
 
     def test_manual_layout_validation_rejects_unsafe_incomplete_layouts(self):
         import shlex
@@ -206,7 +195,7 @@ class InstallerTests(unittest.TestCase):
                  ({'INSTALL_BOOT_MODE': 'bios', 'BIOS_PART': 'no', 'PTTYPE': 'dos'}, True)]
         mocks = '''
             set -euo pipefail
-            MOUNT_POINT=/fake-target
+            MOUNT_POINT=/fake-target MINIMUM_ROOT_GIB=24
             mountpoint() {
                 if [[ "${@: -1}" == "$MOUNT_POINT" ]]; then [[ $ROOT_MOUNT == yes ]];
                 else [[ $EFI_MOUNT == yes ]]; fi
@@ -257,7 +246,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_waybar_validation_rejects_errors_without_rewriting_source(self):
         import json
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         validate = "validate_waybar() {" + wrapper.split("validate_waybar() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             directory = Path(temp)
@@ -284,7 +273,7 @@ class InstallerTests(unittest.TestCase):
             self.assertIn('UserModules', result.stderr)
 
     def test_waybar_session_imports_environment_and_finishes_setup_before_start(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         install = "install_waybar_session_service() {" + wrapper.split("install_waybar_session_service() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             home = Path(temp)
@@ -358,7 +347,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertIn('COPY', result.stdout)
 
     def test_iso_does_not_rewrite_upstream_workspace_scale(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         self.assertNotIn('normalize_hyprland_defaults', wrapper)
         self.assertNotIn('special_scale_factor', wrapper)
 
@@ -413,6 +402,7 @@ class InstallerTests(unittest.TestCase):
                  if not path.is_relative_to(generated)]
         paths += list((ROOT / "tests").glob("*.sh"))
         paths += list((ROOT / "scripts").glob("*.sh"))
+        paths += list((ROOT / "image").glob("*.sh"))
         paths += [ROOT / name for name in ("build.sh", "test-qemu.sh", "profiledef.sh")]
         for path in paths:
             with self.subTest(path=str(path.relative_to(ROOT))):
@@ -454,14 +444,6 @@ class InstallerTests(unittest.TestCase):
             ! check_platform
         ''')
 
-    def test_locale_list_includes_commented_and_three_letter_locales(self):
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            locales = Path(temp) / "locale.gen"
-            locales.write_text('# locales using UTF-8\n#en_US.UTF-8 UTF-8\n#fil_PH UTF-8\nur_PK UTF-8\nde_DE ISO-8859-1\n')
-            result = bash(f'source airootfs/root/lib/common.sh; list_utf8_locales {str(locales)!r}')
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ['en_US.UTF-8', 'fil_PH', 'ur_PK'])
-
     def test_parent_disk_uses_block_topology(self):
         self.check_bash('''
             set -e
@@ -471,22 +453,6 @@ class InstallerTests(unittest.TestCase):
             lsblk() { printf '/dev/sda disk\\n/dev/sdb disk\\n'; }
             ! parent_disk /dev/md0
         ''')
-
-    def test_configuration_stops_at_first_chroot_failure(self):
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            result = bash(f'''
-                source airootfs/root/hyprflux-install.sh
-                MOUNT_POINT={temp!r}
-                start_progress() {{ PROGRESS_LOG="$MOUNT_POINT/progress.log"; }}
-                stop_progress() {{ :; }}
-                die() {{ exit 42; }}
-                arch-chroot() {{ echo "$*" >> "$MOUNT_POINT/calls"; return 17; }}
-                step_configure_system
-            ''')
-            self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
-            calls = (Path(temp) / "calls").read_text().splitlines()
-            self.assertEqual(len(calls), 1, calls)
-            self.assertIn("ln -sf", calls[0])
 
     def test_partition_failure_never_reaches_format(self):
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
@@ -519,19 +485,6 @@ class InstallerTests(unittest.TestCase):
                 [[ -s {temp!r}/failure.log ]]
             ''')
 
-    def test_failed_reflector_keeps_working_mirrors(self):
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            mirrors = Path(temp) / "mirrorlist"
-            original = 'Server = https://example.org/$repo/os/$arch\n'
-            mirrors.write_text(original)
-            self.check_bash(f'''
-                set -e
-                source airootfs/root/lib/common.sh
-                timeout() {{ return 124; }}
-                refresh_mirrors {str(mirrors)!r}
-            ''')
-            self.assertEqual(mirrors.read_text(), original)
-
     def test_existing_qemu_disk_is_not_deleted(self):
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             disk = Path(temp) / "precious.qcow2"
@@ -558,7 +511,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(disk.read_bytes(), b"running VM")
 
     def test_first_boot_retries_failed_session_setup(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         script = wrapper.split("<< 'FIRSTBOOT_EOF'\n", 1)[1].split("\nFIRSTBOOT_EOF", 1)[0]
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             home = Path(temp)
@@ -605,7 +558,7 @@ class InstallerTests(unittest.TestCase):
                       wrapper)
 
     def test_first_boot_applies_default_wallpaper(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         script = wrapper.split("<< 'FIRSTBOOT_EOF'\n", 1)[1].split("\nFIRSTBOOT_EOF", 1)[0]
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             home = Path(temp)
@@ -645,16 +598,16 @@ def apply(path, monitor):
                           (home / '.local/state/hyprflux/wallpapers.json').read_text())
 
     def test_install_cleanup_removes_home_extras_and_archives_logs(self):
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
-        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        wrapper = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
+        builder = (ROOT / 'image/build-root.sh').read_text()
         verifier = (ROOT / 'tests/guest-verify.sh').read_text()
         desktop_checks = (ROOT / 'tests/guest-desktop-checks.sh').read_text()
         self.assertIn('export BACKUP_DIR="/tmp/hyprflux-dotfiles-backup"', wrapper)
         self.assertIn('rm -rf "${TARGET_HOME}/dotfiles_backup" "${TARGET_HOME}/Projects"', wrapper)
         self.assertIn("sed -i '/^PROJECTS=/d' /etc/xdg/user-dirs.defaults", wrapper)
         self.assertIn("sed -i '/^XDG_PROJECTS_DIR=/d'", wrapper)
-        self.assertIn('/var/log/hyprflux-installer/install-logs', installer)
-        self.assertIn('rm -rf "${profile_home}/HyprFlux"', installer)
+        self.assertIn('"$INSTALL_LOGS/install-logs/"', builder)
+        self.assertIn('rm -rf "$IMAGE_HOME/HyprFlux" "$IMAGE_HOME/dotfiles_backup" "$IMAGE_HOME/Projects"', builder)
         self.assertIn('HYPRFLUX_HOME_CLEAN_PASS', verifier)
         self.assertIn("grep -q '^PROJECTS=' /etc/xdg/user-dirs.defaults", verifier)
         self.assertIn("grep -q '^XDG_PROJECTS_DIR=' /home/fluxcheck/.config/user-dirs.dirs", verifier)
@@ -665,7 +618,7 @@ def apply(path, monitor):
         self.assertIn('from hyprflux import wallpaper', first_boot)
         self.assertIn('wallpapers.json', first_boot)
 
-    def test_install_timer_and_centered_initramfs_progress(self):
+    def test_install_timer_and_reboot_confirmation(self):
         installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         common = (ROOT / 'airootfs/root/lib/common.sh').read_text()
         verifier = (ROOT / 'tests/guest-verify.sh').read_text()
@@ -673,9 +626,6 @@ def apply(path, monitor):
         self.assertLess(installer.index('run_wizard  '), installer.index('INSTALL_START_SECONDS=$SECONDS'))
         self.assertLess(installer.index('INSTALL_START_SECONDS=$SECONDS'),
                         installer.index('    partition_disk\n'))
-        self.assertIn('start_progress "Building boot image" 93 97', installer)
-        self.assertIn('arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh &&', installer)
-        self.assertIn('>> "$initramfs_log" 2>&1 || initramfs_status=$?', installer)
         self.assertIn('Installed in ${elapsed_text}.', installer)
         self.assertIn('install-time.txt', installer)
         self.assertIn('stty sane < /dev/tty', installer)
@@ -696,42 +646,18 @@ def apply(path, monitor):
             [[ $(format_duration bad) == 0s ]]
         ''')
 
-    def test_cached_assets_are_copied_once_and_named_in_the_log(self):
-        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
-        code = installer.split("    # Expose the ISO's cached wallpaper/assets", 1)[1].split('\n', 2)[2]
-        code = code.split('    stop_progress', 1)[0]
-        with tempfile.TemporaryDirectory() as temp:
-            iso, target, log = Path(temp) / 'iso', Path(temp) / 'target', Path(temp) / 'log'
-            for name in ('wallpapers.git/objects/a', 'assets/icons/b', 'assets/nvim-data/lazy/c', 'assets/hyprflux-src/d'):
-                (iso / name).parent.mkdir(parents=True)
-                (iso / name).write_text(name)
-            (iso / 'assets/key.asc').write_text('key')
-            for quote in ' "':
-                code = code.replace(quote + '/opt/hyprflux/', f'{quote}{iso}/')
-            # A repeated run replaces the copies instead of nesting them.
-            self.check_bash(f'copy() {{\n{code}\n}}\nMOUNT_POINT={target} PROGRESS_LOG={log}\ncopy\ncopy\n')
-            copied = {str(path.relative_to(target / 'opt/hyprflux')) for path in target.rglob('*') if path.is_file()}
-            self.assertEqual(copied, {'wallpapers.git/objects/a', 'assets/icons/b', 'assets/nvim-data/lazy/c', 'assets/key.asc'})
-            self.assertEqual(log.read_text().splitlines()[:4], [
-                'copying (0%) wallpapers.git', 'copying (25%) icons', 'copying (50%) key.asc', 'copying (75%) nvim-data'])
-
     def test_wallpaper_repo_is_cached_and_used_from_iso(self):
         build = (ROOT / 'build.sh').read_text()
         self.assertIn('scripts/fetch-wallpapers.sh', build)
         self.assertIn('HYPRFLUX_CACHE_WALLPAPERS', build)
         self.assertIn('scripts/fetch-hyprflux-assets.py', build)
-        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
-        self.assertIn('/opt/hyprflux/wallpapers.git/objects', installer)
-        self.assertIn('/opt/hyprflux/assets', installer)
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        wrapper = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
         self.assertIn('export WALLPAPER_REPO="${wallpaper_repo_for_target}"', wrapper)
         self.assertIn('wallpaper_repo_for_target="/opt/hyprflux/wallpapers.git"', wrapper)
         self.assertIn('rm -rf /opt/hyprflux/wallpapers.git', wrapper)
         self.assertIn('ASSET_ROOT=/opt/hyprflux/assets', wrapper)
         self.assertIn('${TARGET_HOME}/.oh-my-zsh', wrapper)
         self.assertIn('GIT_CONFIG_SYSTEM=', wrapper)
-        self.assertIn('/opt/hyprflux/assets/chaotic-key.asc', wrapper)
-        self.assertIn('/var/cache/pacman/pkg/chaotic-keyring-*.pkg.tar.zst', wrapper)
         self.assertIn('scripts/fetch-hyprflux-assets.py', build)
         self.assertLess(wrapper.index('ASSET_ROOT=/opt/hyprflux/assets'),
                         wrapper.index('# PHASE A: Run base-installer'))
@@ -765,11 +691,11 @@ def apply(path, monitor):
             self.assertEqual((clone / 'wallpaper.png').read_bytes(), b'fixture wallpaper')
 
     def test_wrapper_cleanup_runs_on_failure(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         cleanup = wrapper.split("cleanup_wrapper() {", 1)[1].split("\n}", 1)[0]
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
             for name in ("etc/sudoers.d/hyprflux-temp", "etc/sudoers.d/99-hyprflux-temp", "usr/local/bin/chsh", "usr/local/bin/gsettings",
-                         "usr/local/bin/nwg-look", "usr/local/bin/yay-iso", "tmp/hyprflux-module-env.sh"):
+                         "usr/local/bin/nwg-look", "usr/local/bin/mkinitcpio", "usr/local/bin/grub-install", "tmp/hyprflux-module-env.sh"):
                 path = Path(temp) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
@@ -790,71 +716,6 @@ def apply(path, monitor):
         self.assertTrue(module.shell_ready(b'\rhyprflux# '))
         self.assertTrue(module.shell_ready(b'Installer exited. You are now in a root shell.'))
         self.assertFalse(module.shell_ready(b'Welcome to the HyprFlux Installer!'))
-
-    def test_core_package_download_retries_are_bounded(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
-        retry = "pacman_retry() {" + wrapper.split("pacman_retry() {", 1)[1].split("\n}", 1)[0] + "\n}"
-        self.check_bash(retry + '''
-            calls=0
-            sleep() { :; }
-            pacman() { calls=$((calls + 1)); (( calls >= 2 )); }
-            pacman_retry -Syu test-package || exit 1
-            [[ $calls == 2 ]] || exit 1
-            calls=0
-            pacman() { calls=$((calls + 1)); return 1; }
-            if pacman_retry -Syu test-package; then exit 1; fi
-            [[ $calls == 5 ]]
-        ''')
-
-    def test_only_clean_pinned_checkout_is_reused(self):
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            repo = Path(temp)
-            env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-            def git(*args):
-                return subprocess.check_output(["git", "-C", temp, *args], env=env, text=True).strip()
-            git("init", "-q")
-            (repo / "tracked").write_text("original\n")
-            (repo / ".gitignore").write_text("# fixture intentionally does not ignore logs\n")
-            git("add", ".")
-            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
-            git("remote", "add", "origin", "https://github.com/ahmad9059/HyprFlux.git")
-            revision = git("rev-parse", "HEAD")
-            (repo / "logs").mkdir()
-            (repo / "logs/iso-wrapper.log").write_text("previous attempt\n")
-            self.check_bash(f'source airootfs/root/lib/common.sh; checkout_matches_release {temp!r} {revision!r}')
-            (repo / "tracked").write_text("user work\n")
-            self.check_bash(f'source airootfs/root/lib/common.sh; ! checkout_matches_release {temp!r} {revision!r}')
-            (repo / "tracked").write_text("original\n")
-            (repo / "user-script.sh").write_text("echo user work\n")
-            self.check_bash(f'source airootfs/root/lib/common.sh; ! checkout_matches_release {temp!r} {revision!r}')
-
-    def test_mirror_retry_rotates_priority_without_losing_servers(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
-        rotate = "rotate_mirrors() {" + wrapper.split("rotate_mirrors() {", 1)[1].split("\n}", 1)[0] + "\n}"
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            mirrors = Path(temp) / "mirrorlist"
-            mirrors.write_text('# keep comment\nServer = https://one/$repo\nServer = https://two/$repo\nServer = https://three/$repo\n')
-            self.check_bash(rotate + f'\nrotate_mirrors {str(mirrors)!r}')
-            self.assertEqual(mirrors.read_text().splitlines(), ['# keep comment',
-                'Server = https://two/$repo', 'Server = https://three/$repo', 'Server = https://one/$repo'])
-
-    def test_lock_recovery_refuses_busy_or_uninspectable_package_manager(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
-        recover = "recover_pacman_lock() {" + wrapper.split("recover_pacman_lock() {", 1)[1].split("\n}", 1)[0] + "\n}"
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            lock = Path(temp) / "db.lck"
-            lock.touch()
-            self.check_bash(recover + f'''
-                pgrep() {{ return 0; }}
-                if recover_pacman_lock {str(lock)!r}; then exit 1; fi
-                [[ -f {str(lock)!r} ]] || exit 1
-                pgrep() {{ return 2; }}
-                if recover_pacman_lock {str(lock)!r}; then exit 1; fi
-                [[ -f {str(lock)!r} ]] || exit 1
-                pgrep() {{ return 1; }}
-                recover_pacman_lock {str(lock)!r} || exit 1
-                [[ ! -e {str(lock)!r} ]]
-            ''')
 
     def test_guest_failure_flushes_and_unmounts_before_failure_marker(self):
         guest = (ROOT / "tests/guest-install.sh").read_text()
@@ -881,7 +742,7 @@ def apply(path, monitor):
             self.assertTrue((Path(temp) / "target/var/log/hyprflux-installer/failed-live/progress.log").is_file())
 
     def test_chroot_config_verifier_uses_private_short_runtime_and_cleans_it(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         start = wrapper.index('if ! timeout 60 su - "$TARGET_USER"')
         verify = wrapper[start:wrapper.index("\nfi", start) + 3]
         with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
@@ -923,53 +784,8 @@ exit "$VERIFY_RESULT"
         with self.assertRaises(ValueError):
             module.key_for("\x1b")
 
-    def test_application_profile_is_fixed_to_full_without_a_menu(self):
-        source = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
-        main = source.split('main() {', 1)[1]
-        self.assertNotIn('step_profile', main)
-        self.assertNotIn('step_profile()', source)
-        self.assertIn('INSTALL_PROFILE="full"', source)
-        self.check_bash('''
-            source airootfs/root/hyprflux-install.sh
-            [[ $INSTALL_PROFILE == full ]]
-        ''')
-
-    def test_critical_desktop_aur_is_verified_before_bulk_apps(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
-        ensure = "install_desktop_aur() {" + wrapper.split("install_desktop_aur() {", 1)[1].split("\n}", 1)[0] + "\n}"
-        self.assertLess(wrapper.index("install_desktop_aur || exit 1"), wrapper.index('run_as_user "${INSTALL_SCRIPTS}/01-hypr-pkgs.sh"'))
-        self.assertIn("configure_chaotic_aur() {", wrapper)
-        self.assertIn("pacman_retry -S --needed --noconfirm waybar-git wlogout", wrapper)
-        self.assertNotIn("yay -S --needed --noconfirm waybar-git", wrapper)
-        self.assertIn("pacman-key --lsign-key", wrapper)
-        self.assertIn("[chaotic-aur]", wrapper)
-        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
-            marker = Path(temp) / "desktop-present"
-            self.check_bash(ensure + f'''
-                TARGET_USER=fixture
-                RETRY_MIRRORLIST=fixture
-                calls=0
-                desktop_commands_present() {{ [[ -f {str(marker)!r} ]]; }}
-                configure_chaotic_aur() {{ :; }}
-                rotate_mirrors() {{ :; }}
-                pacman_retry() {{
-                    calls=$((calls + 1))
-                    if (( calls >= 2 )); then touch {str(marker)!r}; return 0; fi
-                    return 1
-                }}
-                install_desktop_aur || exit 1
-                [[ $calls == 2 ]] || exit 1
-                install_desktop_aur || exit 1
-                [[ $calls == 2 ]] || exit 1
-                rm -f {str(marker)!r}
-                calls=0
-                pacman_retry() {{ calls=$((calls + 1)); return 1; }}
-                if install_desktop_aur; then exit 1; fi
-                [[ $calls == 3 ]]
-            ''')
-
     def test_desktop_readiness_requires_registered_packages_and_commands(self):
-        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        wrapper = (ROOT / "image/hyprflux-chroot-wrapper.sh").read_text()
         ready = "desktop_commands_present() {" + wrapper.split("desktop_commands_present() {", 1)[1].split("\n}", 1)[0] + "\n}"
         self.check_bash(ready + '''
             command() { return 0; }

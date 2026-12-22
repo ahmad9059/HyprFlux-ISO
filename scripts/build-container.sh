@@ -27,7 +27,7 @@ docker run --rm --privileged \
     -e "HYPRFLUX_PACKAGE_CACHE=$cache_source" \
     -e "HYPRFLUX_CACHE_LIMIT_MIB=${HYPRFLUX_CACHE_LIMIT_MIB:-6144}" \
     -e "HYPRFLUX_PREFETCH_PACKAGES=${HYPRFLUX_PREFETCH_PACKAGES:-1}" \
-    -e "HYPRFLUX_COMPRESSION=${HYPRFLUX_COMPRESSION:-xz}" \
+    -e "HYPRFLUX_COMPRESSION=${HYPRFLUX_COMPRESSION:-zstd}" \
     -v "$ROOT:/project" \
     -v hyprflux-pacman-cache:/var/cache/pacman/pkg \
     hyprflux-iso-builder bash -c \

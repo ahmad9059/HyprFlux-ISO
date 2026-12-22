@@ -18,7 +18,7 @@ WORK_DIR="${SCRIPT_DIR}/work"
 OUT_DIR="${SCRIPT_DIR}/out/build-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 PROFILE_DIR="$SCRIPT_DIR"
 STAGED_PROFILE=""
-export HYPRFLUX_COMPRESSION="${HYPRFLUX_COMPRESSION:-xz}"
+export HYPRFLUX_COMPRESSION="${HYPRFLUX_COMPRESSION:-zstd}"
 [[ "$HYPRFLUX_COMPRESSION" == xz || "$HYPRFLUX_COMPRESSION" == zstd ]] \
     || { echo 'HYPRFLUX_COMPRESSION must be xz or zstd.' >&2; exit 2; }
 cleanup_profile() {
@@ -109,8 +109,8 @@ fi
 # Every ISO must contain the complete offline asset set. Fail closed instead of
 # producing an ISO that silently falls back to network clones during install.
 asset_root="${SCRIPT_DIR}/airootfs/opt/hyprflux/assets"
-pinned_ref=$(sed -n 's/^HYPRFLUX_REF="\([0-9a-f]\{40\}\)"$/\1/p' "${SCRIPT_DIR}/airootfs/root/hyprflux-install.sh" | head -1)
-[[ -n "$pinned_ref" ]] || { echo 'Error: could not read pinned HYPRFLUX_REF from installer.' >&2; exit 1; }
+pinned_ref=$(sed -n 's/^HYPRFLUX_REF="\([0-9a-f]\{40\}\)"$/\1/p' "${SCRIPT_DIR}/image/build-root.sh" | head -1)
+[[ -n "$pinned_ref" ]] || { echo 'Error: could not read pinned HYPRFLUX_REF from the image builder.' >&2; exit 1; }
 [[ -d "${SCRIPT_DIR}/airootfs/opt/hyprflux/wallpapers.git/objects" ]] \
     || { echo 'Error: cached wallpapers repository is missing.' >&2; exit 1; }
 [[ -d "${asset_root}/hyprflux-src/.git" ]] \
@@ -146,13 +146,19 @@ echo "==> Cleaning previous build artifacts..."
 rm -rf "${WORK_DIR}"
 mkdir -p "${OUT_DIR}"
 
-# Embed the offline package cache in a temporary profile. No binary packages
-# are added to the source tree and every prior candidate ISO is preserved.
+# Work on a temporary profile. No binary packages are added to the source tree
+# and every prior candidate ISO is preserved.
 command -v python3 >/dev/null || { echo 'Python 3 is required for package-cache staging.' >&2; exit 1; }
 STAGED_PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/hyprflux-profile.XXXXXXXX")
-for entry in profiledef.sh pacman.conf packages.x86_64 airootfs efiboot grub syslinux; do
+for entry in profiledef.sh pacman.conf packages.x86_64 efiboot grub syslinux; do
     cp -a -- "${SCRIPT_DIR}/${entry}" "${STAGED_PROFILE}/"
 done
+# airootfs/opt holds build caches; what they contain ends up installed in the image.
+mkdir "${STAGED_PROFILE}/airootfs"
+tar -C "${SCRIPT_DIR}/airootfs" --exclude=./opt --exclude=__pycache__ -c . | tar -C "${STAGED_PROFILE}/airootfs" -x
+# Lets pacman-init.service trust Chaotic-AUR as well; the installed system
+# receives a copy of the live keyring.
+install -Dm644 -t "${STAGED_PROFILE}/airootfs/usr/share/pacman/keyrings" "${asset_root}"/chaotic-keyrings/chaotic*
 cache_list_ready=false
 if [[ "${HYPRFLUX_PREFETCH_PACKAGES:-1}" == 1 ]]; then
     echo '==> Prefetching live, base, HyprFlux, and Chaotic-AUR packages into cache...'
@@ -174,14 +180,14 @@ if [[ "$cache_list_ready" != true ]]; then
     pacman --config "${SCRIPT_DIR}/pacman.conf" --dbpath "${STAGED_PROFILE}/cache-db" -Sl \
         > "${STAGED_PROFILE}/repository-packages.txt"
 fi
-python3 "${SCRIPT_DIR}/airootfs/root/lib/package-cache.py" stage \
-    "$HYPRFLUX_PACKAGE_CACHE" "${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache" \
+python3 "${SCRIPT_DIR}/image/package-cache.py" stage \
+    "$HYPRFLUX_PACKAGE_CACHE" "${STAGED_PROFILE}/repository" \
     --limit-mib "${HYPRFLUX_CACHE_LIMIT_MIB:-6144}" \
     --repository-list "${STAGED_PROFILE}/repository-packages.txt"
 
 # Include locally built AUR packages (cached at source build time) and generate
-# the required offline pacman repository database for the ISO.
-repo_dir="${STAGED_PROFILE}/airootfs/opt/hyprflux/package-cache"
+# the pacman repository database the image is installed from.
+repo_dir="${STAGED_PROFILE}/repository"
 aur_dir="${SCRIPT_DIR}/airootfs/opt/hyprflux/aur-packages"
 shopt -s nullglob
 aur_archives=("${aur_dir}"/*.pkg.tar.zst)
@@ -216,10 +222,37 @@ fi
 cp "${repo_dir}/manifest.json" "${OUT_DIR}/package-cache-manifest.json"
 
 if [[ "$HYPRFLUX_COMPRESSION" == zstd ]]; then
-    sed -i 's/^COMPRESSION=.*/COMPRESSION="zstd"/; s/^COMPRESSION_OPTIONS=.*/COMPRESSION_OPTIONS=(-T2 -3)/' \
+    sed -i 's/^COMPRESSION=.*/COMPRESSION="zstd"/; s/^COMPRESSION_OPTIONS=.*/COMPRESSION_OPTIONS=(-T0 -19)/' \
         "${STAGED_PROFILE}/airootfs/etc/mkinitcpio.conf.d/archiso.conf"
 fi
 PROFILE_DIR="$STAGED_PROFILE"
+
+# --------------------------------------------------------------------------
+# Install the complete system once
+# --------------------------------------------------------------------------
+echo "==> Installing HyprFlux into the system image..."
+mkdir -p "$WORK_DIR"
+bash "${SCRIPT_DIR}/image/build-root.sh" "${WORK_DIR}/image" "$repo_dir" \
+    "${SCRIPT_DIR}/airootfs/opt/hyprflux" > "${OUT_DIR}/image-build.log" 2>&1 \
+    || { tail -40 "${OUT_DIR}/image-build.log" >&2; exit 1; }
+rm -rf "$repo_dir"
+# mkarchiso would reset every owner and permission in a profile, so the image
+# joins the finished live system right before that is compressed. Only then is it
+# known which files the two have in common.
+mkdir "${STAGED_PROFILE}/bin"
+cat > "${STAGED_PROFILE}/bin/mksquashfs" <<EOF
+#!/bin/bash
+set -e
+if [[ "\$1" == */airootfs && ! -e "\$1/opt/hyprflux" ]]; then
+    python3 "${SCRIPT_DIR}/image/pack-root.py" "\$1" "${WORK_DIR}/image"
+    mkdir -p "\$1/opt"
+    mv "${WORK_DIR}/image" "\$1/opt/hyprflux"
+    set -- "\$@" -action 'uncompressed@name(*.zst)'
+fi
+exec $(command -v mksquashfs) "\$@"
+EOF
+chmod +x "${STAGED_PROFILE}/bin/mksquashfs"
+export PATH="${STAGED_PROFILE}/bin:${PATH}"
 
 # --------------------------------------------------------------------------
 # Build ISO

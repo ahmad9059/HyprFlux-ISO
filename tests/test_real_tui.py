@@ -30,7 +30,7 @@ blockdev() { if [[ $2 == /dev/sda ]]; then echo $((50 << 30)); else echo $((16 <
 timedatectl() { if [[ $1 == show ]]; then echo yes; else printf 'Asia/Karachi\\nEurope/Rome\\nUTC\\n'; fi; }
 sgdisk() { echo UNSAFE; }; wipefs() { echo UNSAFE; }
 run_wizard
-printf '\\nRESULT=%s;STATUS=0\\n' "$INSTALL_TIMEZONE|$INSTALL_HOSTNAME|$INSTALL_USERNAME|$INSTALL_PASSWORD|$INSTALL_LAYOUT|$INSTALL_DISK|$SWAP_SIZE"
+printf '\\nRESULT=%s;STATUS=0\\n' "$INSTALL_TIMEZONE|$INSTALL_USERNAME|$INSTALL_PASSWORD|$INSTALL_LAYOUT|$INSTALL_DISK|$SWAP_SIZE"
 '''
 # Reaches the review with /dev/sda and the suggested 4 GB of swap.
 TO_REVIEW = [
@@ -175,7 +175,7 @@ class RealInputTests(unittest.TestCase):
         output = self.drive(WIZARD, TO_REVIEW + [
             ('Ready to install', ENTER), ('Erase /dev/sda?', ENTER),   # starts on "No"
             ('Ready to install', ENTER), ('Erase /dev/sda?', LEFT), ('Yes, erase', ENTER)])
-        self.assertIn('RESULT=Europe/Rome|hyprflux|flux|pw|automatic|/dev/sda|4;STATUS=0', output)
+        self.assertIn('RESULT=Europe/Rome|flux|pw|automatic|/dev/sda|4;STATUS=0', output)
         self.assertNotIn('UNSAFE', output)
 
     def lookup(self, network, curl, steps):
@@ -210,18 +210,18 @@ class RealInputTests(unittest.TestCase):
             ('Ready to install', ESCAPE), ('Swap', ESCAPE), ('Where should', UP),
             ('Partition manually', ENTER), ('Manual', ESCAPE), ('Partition manually', ENTER),
             ('Manual', ENTER)])
-        self.assertIn('RESULT=Europe/Rome|hyprflux|fluxy|pw|manual||0;STATUS=0', output)
+        self.assertIn('RESULT=Europe/Rome|fluxy|pw|manual||0;STATUS=0', output)
 
     def test_wizard_review_edits_one_answer_and_returns(self):
         output = self.drive(WIZARD, TO_REVIEW + [
             ('Ready to install', DOWN), ('Install', DOWN), ('Install', ENTER),
             ('> flux', b'y'), ('> fluxy', ENTER), ('Username   fluxy', ENTER),
             ('Erase /dev/sda?', LEFT), ('Yes, erase', ENTER)])
-        self.assertIn('|hyprflux|fluxy|', output)
+        self.assertIn('|fluxy|', output)
 
     def test_wizard_explains_a_disk_that_is_too_small(self):
         output = self.drive(WIZARD, TO_REVIEW[:-2] + [
-            ('Where should', DOWN), ('/dev/sdb', ENTER), ('needs at least 33 GiB', CTRL_C)])
+            ('Where should', DOWN), ('/dev/sdb', ENTER), ('needs at least 25 GiB', CTRL_C)])
         self.assertIn('/dev/sdb has 16 GiB', output)
         self.assertNotIn('RESULT=', output)
 

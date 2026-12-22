@@ -3,18 +3,19 @@
 ## Goal
 
 Build a custom Arch Linux ISO for **HyprFlux** -- a Hyprland desktop distribution. The ISO boots into a TUI installer (styled like Omarchy with a large ASCII logo at top and scrolling installation output below) that:
-1. Installs base Arch Linux
-2. Runs the merged HyprFlux installation pipeline (base-installer/ + base-dots/ are now subdirs of the HyprFlux repo) inside chroot
+1. Unpacks a complete, prebuilt HyprFlux system (Arch Linux + desktop) onto the disk
+2. Sets up what differs between computers (account, fstab, graphics, bootloader)
 3. Produces a fully configured Hyprland desktop on reboot
 
 ## Requirements
 
 - **Both UEFI and Legacy BIOS boot support**
-- **Fully offline install**: packages (repository metadata + all official/Chaotic/AUR dependencies), pinned HyprFlux source, wallpapers, icons, Neovim/tmux git mirrors, Neovim Lazy plugin/base46 cache, tmux plugin repos and Chaotic keyring/mirrorlist are embedded in the ISO; no internet is required during installation or first Neovim/tmux launch
+- **Fully offline install**: the ISO holds the finished system; no internet is required during installation or first Neovim/tmux launch
+- **ISO under 5 GB, installation as fast as possible**: anything that is the same on every computer happens at ISO build time, never in the installer
 - **TUI design**: cyan HyprFlux logo on top, one short question per screen below it, background `#11111B`, text and selection `#A9B1D6`, `>` prompt and progress bar in the same cyan as the logo, arrow-key navigation with Esc to go back; a progress bar, elapsed time and a six-line log while installing. Must look the same on every screen resolution
 - Two partition options: **Automatic** (wipe entire disk) and **Manual** (user partitions with EFI/Swap/Root)
 - archiso configuration: timezone from an online lookup (asked only when that fails, editable in the review) and user creation; no hostname, keyboard or locale question (`hyprflux`, US keyboard, `en_US.UTF-8`)
-- **Chroot Wrapper approach** (Option A): custom wrapper replaces base-installer's whiptail flow, runs individual scripts with chroot-safe shims (base-installer + base-dots are MERGED into the HyprFlux repo)
+- **Chroot wrapper**: runs base-installer scripts and dotsSetup modules without whiptail, with chroot-safe shims, while the ISO is built (base-installer + base-dots are MERGED into the HyprFlux repo)
 
 ## Architecture
 
@@ -26,21 +27,28 @@ ISO Boot Process:
 Live Environment:
   auto-login root (tty1) -> .zlogin -> hyprflux-install.sh
 
-Installation Pipeline:
-  Step 0:  Network setup (optional; bundled offline cache skips internet)
-  Step 1:  Welcome prompt, then every question and a review (run_wizard)
-  Steps 2-6: Config (timezone, clock, user, NVIDIA driver, disk, swap)
-  Step 7:  Disk partitioning (auto/manual), only after the review and erase prompt
-  Step 8:  pacstrap base system from embedded [hyprflux-offline] repository
-  Step 9:  chroot system config (locale, GRUB, users)
-  Step 10: HyprFlux integration (chroot wrapper; offline source/assets/packages)
-  Step 11: Restore online pacman repos + Chaotic-AUR, cleanup, reboot
+Image build (build.sh -> image/build-root.sh, in the builder container):
+  temporary pacman repository from the package cache + AUR packages
+  -> pacstrap into work/image/root
+  -> image/hyprflux-chroot-wrapper.sh:
+       Phase A: base-installer scripts (individually, with shims)
+       Phase B: HyprFlux dotsSetup modules (01-17; cached git assets)
+       Phase C: enable services (sddm, bluetooth, NetworkManager)
+       Phase D: first-boot fixup autostart (GTK/gsettings, wallpaper, pipewire)
+  -> remove everything machine-specific, record files with the placeholder user
+  -> image/pack-root.py: long zstd archives + a list of files shared with the
+     live system, moved into its airootfs as /opt/hyprflux before mksquashfs
 
-Chroot Wrapper (Step 10):
-  Phase A: base-installer scripts from HyprFlux/base-installer/ (individually, with shims; offline cache uses ISAUR="sudo pacman")
-  Phase B: HyprFlux dotsSetup modules (01-17; cached git assets, plugin bootstrap deferred)
-  Phase C: Enable system services (sddm, bluetooth, NetworkManager)
-  Phase D: First-boot fixup service (GTK/gsettings, pipewire)
+Installation (hyprflux-install.sh):
+  run_wizard           every question and the review; nothing is written.
+                       The SHA512 check of airootfs.sfs runs meanwhile
+  partition_disk       or step_disk_manual
+  unpack_system        lib/unpack-system.sh: three zstd archives in parallel, and
+                       unsquashfs for the files the live system has as well
+  configure_system     lib/configure-target.sh in the target: account, hardware,
+                       graphics drivers, GRUB and initramfs in parallel
+  verify_installation  initramfs, fstab, grub.cfg, image checksum
+  step_cleanup_reboot  logs, sync, install time, Reboot button
 ```
 
 ## Project Structure
@@ -66,11 +74,18 @@ hyprflux-iso/
 |   |           +-- getty@tty1.service.d/autologin.conf
 |   +-- root/
 |       +-- .zlogin                     # Auto-launches installer on tty1
-|       +-- hyprflux-install.sh         # Main installer (~500 lines)
+|       +-- hyprflux-install.sh         # Installer
 |       +-- lib/
-|           +-- tui.sh                  # TUI framework (banner, colors, dialogs)
+|           +-- tui.sh                  # TUI framework (logo, questions, progress)
 |           +-- common.sh               # Shared utilities
-|           +-- hyprflux-chroot-wrapper.sh  # Chroot integration (~450 lines)
+|           +-- unpack-system.sh       # Writes the prepared system to the disk
+|           +-- configure-target.sh     # Per-computer setup, runs in the target
+|           +-- configure-initramfs.sh  # Target initramfs
++-- image/                              # Build time only
+|   +-- build-root.sh                   # Installs the complete system once
+|   +-- hyprflux-chroot-wrapper.sh      # Desktop phases A-D
+|   +-- pack-root.py                    # Compresses the result for the ISO
+|   +-- package-cache.py, run-stage.py
 +-- efiboot/loader/                     # systemd-boot entries (UEFI)
 +-- grub/grub.cfg                       # GRUB fallback (UEFI)
 +-- syslinux/                           # Syslinux configs (BIOS)
@@ -98,18 +113,19 @@ All plans are in `plans/` at repo root. There are 6 phases:
 
 ## Key Technical Decisions
 
-- **Local offline pacman repository**: build stages `airootfs/opt/hyprflux/package-cache` (gitignored) with signed official/Chaotic packages + locally built AUR-only binaries, builds `hyprflux-offline.db.tar.gz` via `repo-add --include-sigs`. Installer uses `[hyprflux-offline]` via `file://` on live and target, then restores the original online `/etc/pacman.conf` and re-adds `[chaotic-aur]` (keyring/mirrorlist packages cached) so future updates avoid AUR source builds.
-- **Offline assets**: `airootfs/opt/hyprflux/{wallpapers.git,assets,aur-packages}` are gitignored build-time caches populated by `scripts/fetch-*.sh`/`.py`; assets include cached HyprFlux source, nvim/tmux/tpm/tmuxifier git repos, tmux plugin repos, oh-my-zsh, webapp icons, Chaotic key/keyrings, and `assets/nvim-data` (Lazy plugins + base46 cache harvested by `scripts/fetch-nvim-plugins.py` and verified to start with git unavailable). Installation copies cached HyprFlux source/nvim data and installs git assets via `GIT_CONFIG_SYSTEM` insteadOf.
-- **Mandatory offline cache**: `build.sh` refuses builds without `HYPRFLUX_PACKAGE_CACHE`; `scripts/build-container.sh` always supplies its persistent cache. Every ISO embeds the complete offline repository.
+- **Prebuilt root image**: pacman unpacks one package at a time, so the system is installed once at build time (`image/build-root.sh`) and only unpacked by the installer. `image/pack-root.py` stores it as long-window zstd archives of similar files, 40 % smaller than squashfs (which compresses 1 MiB at a time), without the files that the live system has as well. A `mksquashfs` wrapper in `build.sh` adds it, because mkarchiso resets owners and modes of profile files.
+- **Image contents**: no machine ID, pacman keyring, SSH keys, passwords, bootloader or initramfs. Built for the placeholder account `hyprfluximageuser`; `user-files`/`user-links` list what the installer rewrites. The build fails on any missing application.
+- **Graphics drivers**: `/opt/hyprflux/drivers` holds the prebuilt packages for `nvidia` (no DKMS), `nouveau`, `amd` and `intel`, with one package list each. `detect_drivers` picks them from the PCI devices (NVIDIA before Turing gets Nouveau) and `configure-target.sh` installs them with `pacman -U`. No question; the review can switch NVIDIA to Nouveau. The live initramfs leaves out Nouveau and its firmware (`hyprflux_trim` hook).
+- **Offline assets**: `airootfs/opt/hyprflux/{wallpapers.git,assets,aur-packages}` are gitignored build-time caches populated by `scripts/fetch-*`; the image is installed from them and they are not copied to the ISO.
+- **Package cache**: `build.sh` refuses builds without `HYPRFLUX_PACKAGE_CACHE`; `scripts/build-container.sh` always supplies its persistent cache.
 - **install_dir = "hyprflux"** (not default "arch") -- requires `archisobasedir=%INSTALL_DIR%` on all boot cmdlines
 - **NetworkManager only** -- no systemd-networkd (needed for nmcli/nmtui in installer)
 - **Real systemctl only in chroot**: systemctl detects offline/chroot operation;
   never replace `/usr/bin/systemctl`, because mkinitcpio copies it into
   systemd-based initramfs images
-- **chsh shim** in chroot: no-op script (shell pre-set via `usermod`)
-- **gsettings/nwg-look shims** in chroot: actual scripts in `/usr/local/bin/` (not function exports, which don't survive `su -`)
-- **NVIDIA detection** happens BEFORE chroot (needs live PCI bus, `lspci`)
-- **First-boot service** handles: GTK gsettings, nwg-look, pipewire user services
+- Shims exist only during the image build: chsh (shell pre-set via `usermod`)
+- gsettings/nwg-look: actual scripts in `/usr/local/bin/` (not function exports, which don't survive `su -`)
+- **First-boot autostart** handles: GTK gsettings, nwg-look, wallpaper, pipewire user services
 - **Module config variables** from dotsSetup.sh are written to a shared env file sourced per module
 
 ## Reference Repos (in references/, read-only)
@@ -140,9 +156,8 @@ All shims are cleaned up at the end of the wrapper.
 ## Current Status
 
 - All 6 phase plans are written, reviewed, and corrected (18 issues found and fixed)
-- **Implementation complete**: TUI installer (`hyprflux-install.sh`), chroot wrapper (`hyprflux-chroot-wrapper.sh`), boot configs (systemd-boot/GRUB/syslinux), live env config — all in place
-- **Offline mode**: local pacman repo + cached HyprFlux source/assets/wallpapers/keyrings/AUR binaries; installer needs no network, restores online repo config including Chaotic-AUR after success; offline install/boot passes in QEMU for UEFI and BIOS
-- **Integration**: Step 10 uses the cached pinned HyprFlux source (or clones online as fallback) and runs the chroot wrapper INSIDE chroot during installation (Phase A: base-installer scripts; Phase B: dotfiles modules 01-16; Phase C: services; Phase D: first-boot autostart fixup for gsettings/nwg-look/pipewire-user). No post-reboot install step.
+- **Implementation complete**: TUI installer, prebuilt image, boot configs, live environment
+- The phase plans describe the original design (pacstrap on the target); the architecture above replaces it
 - Live env: root auto-login on tty1 (+ serial ttyS0), `.zlogin` launches the installer, pacman-init + sshd enabled, plymouth live splash with HyprFlux theme
 - Next step: continue exact-image QEMU matrix verification (see `tests/README.md`)
 
@@ -155,10 +170,11 @@ Releases remain drafts until the exact image passes the acceptance matrix.
 
 Installer changes must preserve stage logs, propagate critical errors, retain
 real systemctl, and never leave temporary sudo access or shims on failure.
+Only `image/` and `scripts/` may install shared packages or dotfiles.
 Target initramfs hook ordering is enforced by `lib/configure-initramfs.sh`.
 
 ```bash
-# Build the ISO (isolated builder + embedded offline package cache)
+# Build the ISO (isolated builder with a persistent package cache)
 bash scripts/build-container.sh
 
 # Native build alternative requires a populated package cache:

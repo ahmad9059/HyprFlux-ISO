@@ -8,7 +8,7 @@ from test_installer import ROOT
 class DesktopThemeTests(unittest.TestCase):
     def test_no_iso_desktop_implementation_copies(self):
         installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        wrapper = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
         for name in ('fix-foot-config.py', 'kitty-launcher.sh', 'papirus-cyan.sh'):
             self.assertFalse((ROOT / 'airootfs/root/lib' / name).exists())
             self.assertNotIn(name, installer)
@@ -18,21 +18,21 @@ class DesktopThemeTests(unittest.TestCase):
         self.assertNotIn('Exec = /usr/local/libexec/hyprflux-papirus-cyan', installer)
 
     def test_published_shared_desktop_revision_is_pinned(self):
-        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        installer = (ROOT / 'image/build-root.sh').read_text()
         revision = re.search(r'^HYPRFLUX_REF="([0-9a-f]{40})"$', installer, re.M)
         self.assertIsNotNone(revision)
         self.assertEqual(revision[1], 'eb86b2f8829445b6f3fb1fa5124da1db57c12d56')
 
     def test_iso_validates_desktop_output_without_owning_theme_setup(self):
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
-        transaction = wrapper.split('pacman_retry -S --needed --noconfirm hyprland', 1)[1].split('||', 1)[0]
+        wrapper = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
+        transaction = wrapper.split('pacman -S --needed --noconfirm hyprland', 1)[1].split('||', 1)[0]
         self.assertNotIn('qt6-5compat', transaction)
         self.assertIn('foot --check-config || exit 1', wrapper)
         # Metadata sync is required before -S, but never upgrade cached packages.
-        sync = wrapper.index('pacman_retry -Sy --noconfirm')
-        install = wrapper.index('pacman_retry -S --needed --noconfirm hyprland')
+        sync = wrapper.index('pacman -Sy --noconfirm')
+        install = wrapper.index('pacman -S --needed --noconfirm hyprland')
         self.assertLess(sync, install)
-        self.assertNotIn('pacman_retry -Syu', wrapper)
+        self.assertNotIn('pacman -Syu', wrapper)
         audit = wrapper.split('pacman -Qk hyprland', 1)[1].split('|| critical_failed=1', 1)[0]
         self.assertIn('qt6-5compat', audit)
 

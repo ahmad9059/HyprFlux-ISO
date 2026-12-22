@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ $(systemd-detect-virt) == qemu || $(systemd-detect-virt) == kvm ]]
 source /root/hyprflux-install.sh
-if check_internet; then
+if curl --silent --max-time 6 --output /dev/null https://archlinux.org; then
     echo 'HYPRFLUX_TEST_FAILED offline-fixture-has-network'
     exit 1
 fi
@@ -22,7 +22,6 @@ mkfs.ext4 -q "$scratch/root.ext4"
 mount -o loop "$scratch/root.ext4" "$scratch/root"
 MOUNT_POINT="$scratch/root"
 INSTALL_BOOT_MODE=bios
-INSTALL_PROFILE=desktop
 # Only the manual shell/keypress are simulated. The capacity query is against
 # a real, deliberately too-small ext4 filesystem, never a host block device.
 if (
@@ -39,6 +38,6 @@ fi
 # a conditional: set +e alone does not suppress that trap in the parent shell.
 cat "$scratch/validation.log"
 [[ $status == 42 ]]
-grep -q 'Root needs at least 25 GiB' "$scratch/validation.log"
+grep -q 'The root partition needs at least' "$scratch/validation.log"
 echo 'HYPRFLUX_LOW_SPACE_GUARD_PASS: real 64 MiB ext4 target rejected before installation'
 echo HYPRFLUX_TEST_SMOKE_PASS

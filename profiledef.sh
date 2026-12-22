@@ -17,8 +17,8 @@ arch="x86_64"
 pacman_conf="pacman.conf"
 airootfs_image_type="squashfs"
 airootfs_image_tool_options=('-comp' 'xz' '-Xbcj' 'x86' '-b' '1M' '-Xdict-size' '1M')
-if [[ "${HYPRFLUX_COMPRESSION:-xz}" == zstd ]]; then
-    airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '15' '-b' '1M')
+if [[ "${HYPRFLUX_COMPRESSION:-zstd}" == zstd ]]; then
+    airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '19' '-b' '1M')
 fi
 file_permissions=(
   ["/etc/shadow"]="0:0:400"
@@ -27,5 +27,4 @@ file_permissions=(
   ["/root/lib"]="0:0:755"
   ["/root/lib/tui.sh"]="0:0:755"
   ["/root/lib/common.sh"]="0:0:755"
-  ["/root/lib/hyprflux-chroot-wrapper.sh"]="0:0:755"
 )

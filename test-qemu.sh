@@ -158,7 +158,7 @@ fi
 # prevents repeated tests of old installer code after a source edit.
 if [[ "${BOOT_DISK_ONLY}" != true ]] && [[ "${ALLOW_STALE_ISO}" != true ]]; then
   newer_source=""
-  for input in profiledef.sh packages.x86_64 pacman.conf airootfs efiboot grub syslinux; do
+  for input in profiledef.sh packages.x86_64 pacman.conf image airootfs efiboot grub syslinux; do
     [[ ! -e "${SCRIPT_DIR}/${input}" ]] && continue
     newer_source=$(find "${SCRIPT_DIR}/${input}" \( -type f -o -type l \) \
       -newer "${ISO_FILE}" -print -quit 2>/dev/null || true)

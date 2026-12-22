@@ -1,7 +1,6 @@
 #!/bin/bash
 # TEST VM ONLY. This file is never copied into the production live filesystem.
 set -euo pipefail
-[[ "${1:-}" == "" || "${1:-}" == --resume ]] || exit 96
 diagnose_test_network() {
     local target="$1" host
     echo HYPRFLUX_NETWORK_CONTEXT_BEGIN
@@ -66,8 +65,6 @@ disk="/dev/$disk"
 [[ $(lsblk -dnro TYPE | grep -c '^disk$') == 1 ]] || exit 94
 test_swap=$(sed -n 's/.*hyprflux.testswap=\([^ ]*\).*/\1/p' /proc/cmdline)
 [[ "$test_swap" =~ ^[0-8]$ ]] || exit 95
-test_profile=$(sed -n 's/.*hyprflux.profile=\([^ ]*\).*/\1/p' /proc/cmdline)
-[[ "$test_profile" == desktop || "$test_profile" == full ]] || exit 97
 _TEST_VM_CONFIRMED=1
 
 if [[ "${HYPRFLUX_TEST_EMBEDDED:-0}" == 1 ]]; then
@@ -105,26 +102,6 @@ tui_menu() {
 }
 tui_busy() { echo "==> $1"; shift; "$@"; }
 tui_error() { echo "NOTICE: $*"; }
-
-copy_test_package_cache() {
-    local source="$1" destination="$2" package copied=0
-    mkdir -p "$destination"
-    for package in "$source"/*.pkg.tar.zst "$source"/*.pkg.tar.xz \
-        "$source"/*.pkg.tar.zst.sig "$source"/*.pkg.tar.xz.sig; do
-        [[ -f "$package" && ! -L "$package" ]] || continue
-        [[ ! -e "$destination/${package##*/}" && ! -L "$destination/${package##*/}" ]] || continue
-        cp --reflink=auto -- "$package" "$destination/" || return 1
-        copied=$((copied + 1))
-    done
-    printf '==> Seeded %s cached package/signature files; pacman will validate them normally.\n' "$copied"
-}
-
-seed_test_package_cache() {
-    [[ "${HYPRFLUX_TEST_PACKAGE_CACHE:-0}" == 1 ]] || return 0
-    mkdir -p /run/hyprflux-pkgcache
-    mount -t 9p -o trans=virtio,version=9p2000.L,ro hyprflux-pkgcache /run/hyprflux-pkgcache
-    copy_test_package_cache /run/hyprflux-pkgcache "$MOUNT_POINT/var/cache/pacman/pkg"
-}
 
 prepare_manual_layout_fixture() {
     # Only called after the VM-only, single 40 GiB disk guards above pass.
@@ -170,65 +147,31 @@ run_test_manual_layout() {
 }
 
 INSTALL_TIMEZONE=UTC
-[[ "$INSTALL_LOCALE" == en_US.UTF-8 ]] || die 'Installer default locale is not en_US.UTF-8'
-INSTALL_KEYMAP=us
-INSTALL_HOSTNAME=hyprflux-test
 INSTALL_USERNAME=fluxcheck
 # Public, disposable VM-only credentials. Never used in a production image.
 INSTALL_PASSWORD=hyprflux-test-only
 INSTALL_BOOT_MODE=$(detect_boot_mode)
-INSTALL_HAS_NVIDIA=no
-[[ "$INSTALL_PROFILE" == full ]] || die 'Full application bundle must be the default'
-if grep -qw 'hyprflux.offline=1' /proc/cmdline; then
-    offline_package_cache_available || die 'Offline install fixture requires the ISO offline package cache'
-else
-    check_internet || die 'VM network unavailable'
-fi
+# Virtual machines have no such card: --drivers installs them regardless.
+INSTALL_DRIVERS=$(sed -n 's/.*hyprflux.drivers=\([^ ]*\).*/\1/p' /proc/cmdline | tr , ' ')
 # This fixture answers the disk questions and then runs every production stage.
 # The real wizard is driven key by key with qemu-smoke.py --install --wizard.
 INSTALL_START_SECONDS=$SECONDS
-if [[ "${1:-}" == --resume ]]; then
-    prepare_installation
-    # Only recover this harness's known, already-configured test installation.
-    # Never rerun partitioning, mkfs, pacstrap, useradd or password setup.
-    ROOT_PART=$(lsblk -nrpo NAME,PARTLABEL "$disk" | awk '$2 == "Root" {print $1}')
-    EFI_PART=$(lsblk -nrpo NAME,PARTLABEL "$disk" | awk '$2 == "EFI" {print $1}')
-    SWAP_PART=$(lsblk -nrpo NAME,PARTLABEL "$disk" | awk '$2 == "Swap" {print $1}')
-    [[ -b "$ROOT_PART" && $(blkid -s TYPE -o value "$ROOT_PART") == ext4 ]]
-    mkdir -p "$MOUNT_POINT"
-    mount -t ext4 "$ROOT_PART" "$MOUNT_POINT"
-    grep -Fxq "HYPRFLUX_REF=$HYPRFLUX_REF" "$MOUNT_POINT/etc/hyprflux-install-release"
-    arch-chroot "$MOUNT_POINT" id fluxcheck
-    if [[ "$INSTALL_BOOT_MODE" == uefi ]]; then
-        [[ -b "$EFI_PART" ]]
-        mount -t vfat "$EFI_PART" "$MOUNT_POINT/boot"
-    fi
-    if [[ -n "$SWAP_PART" ]]; then swapon "$SWAP_PART"; fi
-    diagnose_test_network "$MOUNT_POINT"
-    INSTALL_DISK="$disk"
-    cp "$SCRIPT_DIR/lib/configure-initramfs.sh" "$MOUNT_POINT/root/configure-initramfs.sh"
-    echo '==> Resuming desktop integration; existing partitions and packages preserved.'
+start_image_check
+if [[ "${HYPRFLUX_TEST_MANUAL_LAYOUT:-0}" == 1 ]]; then
+    run_test_manual_layout
 else
-    if [[ "${HYPRFLUX_TEST_MANUAL_LAYOUT:-0}" == 1 ]]; then
-        run_test_manual_layout
-    else
-        step_disk
-        step_swap || [[ $? == "$STEP_SKIP" ]]
-        partition_disk
-    fi
-    prepare_installation
-    seed_test_package_cache
-    step_base_install
-    step_configure_system
-    grep -Fxq 'LANG=en_US.UTF-8' "$MOUNT_POINT/etc/locale.conf"
-    grep -Eq '^en_US[.]UTF-8[[:space:]]+UTF-8[[:space:]]*$' "$MOUNT_POINT/etc/locale.gen"
-    echo HYPRFLUX_DEFAULT_LOCALE_PASS
+    step_disk
+    step_swap || [[ $? == "$STEP_SKIP" ]]
+    partition_disk
 fi
-if [[ "${1:-}" == --resume ]]; then seed_test_package_cache; fi
-step_install_hyprflux
+unpack_system
+configure_system
+verify_installation
+grep -Fxq 'LANG=en_US.UTF-8' "$MOUNT_POINT/etc/locale.conf"
+grep -Eq '^en_US[.]UTF-8[[:space:]]+UTF-8[[:space:]]*$' "$MOUNT_POINT/etc/locale.gen"
+echo HYPRFLUX_DEFAULT_LOCALE_PASS
 
-[[ $(cat "$MOUNT_POINT/etc/hyprflux-install-profile") == "$INSTALL_PROFILE" ]]
-echo "HYPRFLUX_INSTALLED_PROFILE=$INSTALL_PROFILE"
+[[ $(cat "$MOUNT_POINT/etc/hyprflux-install-profile") == full ]]
 if [[ -s "$MOUNT_POINT/var/log/hyprflux-installer/missing-applications.txt" ]]; then
     echo HYPRFLUX_OPTIONAL_MISSING_BEGIN
     cat "$MOUNT_POINT/var/log/hyprflux-installer/missing-applications.txt"
@@ -238,18 +181,16 @@ else
 fi
 
 # Full-profile package acceptance (test-only, not the production warning policy).
-if [[ "$INSTALL_PROFILE" == full ]]; then
-    # Release acceptance is stricter than the production optional-app warning:
-    # verify both the bulk-fallback set and the advertised extended bundle.
-    arch-chroot "$MOUNT_POINT" pacman -Q \
-        inxi swww unzip google-chrome cava loupe gnome-system-monitor mousepad mpv-mpris nvtop \
-        pacman-contrib qalculate-gtk yt-dlp qt6-5compat npm rclone lazygit github-cli \
-        alacritty tldr obs-studio vlc luacheck luarocks obsidian tuned ttf-noto-nerd kdenlive \
-        mpvpaper waybar-git visual-studio-code-bin 64gram-desktop-bin vesktop foliate \
-        localsend-bin tuxedo-bin claude-code opencode-bin openai-codex-bin freedownloadmanager \
-        papirus-icon-theme | tee "$MOUNT_POINT/var/log/hyprflux-installer/full-package-audit.txt"
-    echo HYPRFLUX_FULL_PACKAGE_AUDIT_PASS
-fi
+# Release acceptance is stricter than the production optional-app warning:
+# verify both the bulk-fallback set and the advertised extended bundle.
+arch-chroot "$MOUNT_POINT" pacman -Q \
+    inxi swww unzip google-chrome cava loupe gnome-system-monitor mousepad mpv-mpris nvtop \
+    pacman-contrib qalculate-gtk yt-dlp qt6-5compat npm rclone lazygit github-cli \
+    alacritty tldr obs-studio vlc luacheck luarocks obsidian tuned ttf-noto-nerd kdenlive \
+    mpvpaper waybar-git visual-studio-code-bin 64gram-desktop-bin vesktop foliate \
+    localsend-bin tuxedo-bin claude-code opencode-bin openai-codex-bin freedownloadmanager \
+    papirus-icon-theme | tee "$MOUNT_POINT/var/log/hyprflux-installer/full-package-audit.txt"
+echo HYPRFLUX_FULL_PACKAGE_AUDIT_PASS
 
 # Test-only autologin lets us check a real SDDM -> Hyprland session after reboot.
 if grep -qw 'hyprflux.virtualaudio=1' /proc/cmdline; then

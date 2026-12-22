@@ -61,12 +61,6 @@ def guest_screenshot(data):
     return image
 
 
-def resumed_machine(metadata, profile):
-    # A desktop-integration resume uses current hot-loaded scripts, even if
-    # the original installation exercised the ISO's embedded installer.
-    return {**metadata, "profile": profile, "embedded": False, "resumed": True}
-
-
 def latest_iso(directory):
     # A checksum sidecar is written only after mkarchiso completes. Do not
     # silently select a partial image from a failed or still-running build.
@@ -82,9 +76,11 @@ def manual_commands(device, bios):
     part = f"/dev/{device}" + ("p" if device[-1].isdigit() else "")
     first = "-n1:0:+1M -t1:ef02" if bios else "-n1:0:+1G -t1:ef00"
     commands = [f"sgdisk -o {first} -n2:0:+2G -t2:8200 -n3:0:0 -t3:8300 /dev/{device}", "udevadm settle",
-                f"mkswap {part}2 && swapon {part}2", f"mkfs.ext4 -qF {part}3", f"mount {part}3 /mnt/archinstall"]
+                f"mkswap {part}2 && swapon {part}2", f"mkfs.ext4 -qF {part}3",
+                # mount asks udev for the type, which needs a moment after mkfs.
+                "sleep 1", f"mount {part}3 /mnt/archinstall"]
     if not bios:
-        commands += [f"mkfs.vfat -F32 {part}1", f"mount --mkdir {part}1 /mnt/archinstall/boot"]
+        commands += [f"mkfs.vfat -F32 {part}1", "sleep 1", f"mount --mkdir {part}1 /mnt/archinstall/boot"]
     return "; ".join([*commands, "exit"])
 
 
@@ -127,8 +123,7 @@ def preview_walk(qmp, state):
     for number, (name, keys) in enumerate((
         ("welcome", ""), ("timezone", "ret"), ("timezone-search", "l o n d"), ("clock", "ret"),
         ("username", "ret"), ("username-error", "2 ret"),
-        ("password", "home delete f l u x ret"), ("password-repeat", "p w ret"), ("graphics", "p w ret"),
-        ("disk", "ret"), ("swap", "ret"), ("review", "ret"), ("erase", "ret"), ("erase-yes", "left"),
+        ("password", "home delete f l u x ret"), ("password-repeat", "p w ret"), ("disk", "p w ret"), ("swap", "ret"), ("review", "ret"), ("erase", "ret"), ("erase-yes", "left"),
         ("progress", "ret"), ("complete", ""), ("failure", "ret"),
     )):
         for key in keys.split():
@@ -146,16 +141,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true", help="Install onto a NEW disposable VM disk")
     mode.add_argument("--boot", type=Path, help="Boot and verify an installed test state directory")
-    mode.add_argument("--resume", type=Path, help="Retry desktop integration on a configured test disk; never repartition")
     parser.add_argument("--firmware-boot", action="store_true", help="Test ISO firmware loader, not direct kernel boot")
     parser.add_argument("--3d", dest="three_d", action="store_true", help="Use virgl/EGL for real Hyprland session tests")
     parser.add_argument("--render-node", type=Path, help="EGL render device (otherwise probe available devices)")
     parser.add_argument("--disk-bus", choices=("virtio", "scsi", "sata", "nvme"), default="virtio")
     parser.add_argument("--swap", type=int, default=0, help="Swap GiB for full-install testing (0-8)")
-    parser.add_argument("--profile", choices=("desktop", "full"), help="Application profile (new installs default to full)")
     parser.add_argument("--embedded", action="store_true", help="Test the ISO's embedded installer, not hot-loaded installer scripts (new installs only)")
-    parser.add_argument("--package-cache", type=Path, help="Read-only host package cache to seed into the disposable target (normal pacman signature checks still apply)")
     parser.add_argument("--manual-layout", action="store_true", help="Use a prepared GPT manual-partition fixture and real manual validation (new install, no swap)")
+    parser.add_argument("--drivers", default="", help="Install these graphics drivers without such a card, for example nvidia,amd,intel")
     parser.add_argument("--timeout", type=int, default=None)
     parser.add_argument("--memory", type=int, help="Guest RAM in MiB (boot defaults to recorded install RAM)")
     parser.add_argument("--offline", action="store_true", help="No external guest networking; live smoke, offline install, or installed boot")
@@ -170,17 +163,19 @@ def main():
     args = parser.parse_args()
     if args.embedded and not (args.install or args.tui_preview):
         parser.error("--embedded requires a new --install run or a --tui-preview")
-    if args.network_diagnostics and (args.install or args.resume or args.boot or args.offline):
+    if args.network_diagnostics and (args.install or args.boot or args.offline):
         parser.error("--network-diagnostics requires an online live-only run")
     if args.tui_preview:
         args.offline = True
     if args.wizard and args.swap not in (0, 2, 4):
         parser.error("--wizard supports --swap 0, 2 or 4")
-    if args.wizard and (not args.install or args.package_cache):
-        parser.error("--wizard requires a new --install without --package-cache")
+    if args.wizard and not args.install:
+        parser.error("--wizard requires a new --install")
+    if args.drivers and (args.wizard or not args.install or not re.fullmatch(r"[a-z,]+", args.drivers)):
+        parser.error("--drivers needs a new --install without --wizard")
     if args.resolution and not (args.tui_preview and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.resolution)):
         parser.error("--resolution needs --tui-preview and WIDTHxHEIGHT")
-    if args.tui_preview and (args.install or args.resume or args.boot or args.network_diagnostics):
+    if args.tui_preview and (args.install or args.boot or args.network_diagnostics):
         parser.error("--tui-preview requires a separate live-only run")
     if args.offline and args.network_diagnostics:
         parser.error("--network-diagnostics requires an online live-only run")
@@ -192,15 +187,6 @@ def main():
         parser.error("--no-ntp uses direct kernel boot; test firmware loaders separately")
     if args.manual_layout and (not args.install or args.swap != 0):
         parser.error("--manual-layout requires a new --install with --swap 0")
-    if args.package_cache:
-        if args.boot or not (args.install or args.resume):
-            parser.error("--package-cache requires --install or --resume")
-        args.package_cache = args.package_cache.resolve()
-        if not args.package_cache.is_dir() or any(char in str(args.package_cache) for char in ',\n\r'):
-            parser.error("Package cache must be an existing directory without commas or newlines in its path")
-    if args.boot and args.profile is not None:
-        parser.error("--profile selects installation contents; it cannot change an already-installed boot test")
-    args.install = args.install or bool(args.resume)
     args.timeout = args.timeout or (10800 if args.install else 600)
     if not 0 <= args.swap <= 8:
         parser.error("--swap must be between 0 and 8 GiB")
@@ -213,11 +199,11 @@ def main():
         parser.error("Use direct boot for automated installation; firmware ISO boot is a separate smoke test")
     base = ROOT / ".qemu-tests"
     base.mkdir(mode=0o700, exist_ok=True)
-    if args.boot or args.resume:
-        state = (args.boot or args.resume).resolve()
+    if args.boot:
+        state = args.boot.resolve()
         if not state.is_relative_to(base.resolve()):
             parser.error("Installed test states must be inside this project's .qemu-tests directory")
-        if args.boot and not (state / "installed.ok").is_file():
+        if not (state / "installed.ok").is_file():
             parser.error("Not a completed test installation (installed.ok missing)")
         metadata = json.loads((state / "machine.json").read_text())
         args.memory = args.memory or metadata.get("memory_mib", 6144)
@@ -226,18 +212,14 @@ def main():
         args.virtual_audio = metadata.get("virtual_audio", False)
         args.bios = metadata["bios"]
         args.disk_bus = metadata["disk_bus"]
-        args.profile = args.profile or metadata.get("profile", "full")
-        if args.profile not in ("desktop", "full"):
-            parser.error("Invalid application profile in machine metadata")
         if not isinstance(args.bios, bool) or args.disk_bus not in ("virtio", "scsi", "sata", "nvme"):
             parser.error("Invalid machine metadata")
     else:
         import tempfile
         state = Path(tempfile.mkdtemp(prefix="bios-" if args.bios else "uefi-", dir=base))
         run("qemu-img", "create", "-f", "qcow2", str(state / "disk.qcow2"), "40G")
-        args.profile = args.profile or "full"
         args.memory = args.memory or 6144
-        metadata = {"bios": args.bios, "disk_bus": args.disk_bus, "profile": args.profile, "embedded": args.embedded, "layout": "manual-gpt" if args.manual_layout else "automatic", "memory_mib": args.memory, "offline": args.offline, "no_ntp": args.no_ntp, "password_login": args.password_login}
+        metadata = {"bios": args.bios, "disk_bus": args.disk_bus, "profile": "full", "embedded": args.embedded or args.wizard, "layout": "manual-gpt" if args.manual_layout else "automatic", "memory_mib": args.memory, "offline": args.offline, "no_ntp": args.no_ntp, "password_login": args.password_login}
         metadata["ipv4_network"] = args.ipv4_network
         metadata["network_diagnostics"] = args.network_diagnostics
         metadata["tui_preview"] = args.tui_preview
@@ -251,16 +233,12 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         parser.error("This test state is already running")
-    previous_command = (state / "command.txt").read_text() if (state / "command.txt").is_file() else ""
-    if args.boot or args.resume:
+    if args.boot:
         history = state / "previous-attempts" / str(time.time_ns())
         history.mkdir(parents=True)
         for name in ("serial.log", "qemu.log", "command.txt", "source.sha256", "image.sha256", "machine.json", "failure.png", "desktop.png"):
             if (state / name).is_file():
                 shutil.copyfile(state / name, history / name)
-    if args.resume:
-        metadata = resumed_machine(metadata, args.profile)
-        (state / "machine.json").write_text(json.dumps(metadata))
     # QEMU UNIX socket paths must fit sockaddr_un (108 bytes).
     import tempfile
     socket_directory = os.environ.get("TMPDIR") or ("/tmp/opencode" if Path("/tmp/opencode").is_dir() else None)
@@ -343,7 +321,7 @@ def main():
     if not args.boot:
         # Freeze this run's scripts. New runs pick up edits without rebuilding
         # the ISO, but an in-progress install cannot see half-written edits.
-        source = state / (f"source-resume-{time.time_ns()}" if args.resume else "source")
+        source = state / "source"
         shutil.copytree(ROOT / "airootfs/root", source / "airootfs/root")
         (source / "tests").mkdir()
         for script in (ROOT / "tests").glob("guest-*.sh"):
@@ -361,24 +339,13 @@ def main():
         command += ["-cdrom", str(iso), "-boot", "once=d"]
         if not args.firmware_boot:
             uuid = run("blkid", "-p", "-s", "UUID", "-o", "value", str(iso))
-            payload = state
-            names = ("vmlinuz-linux", "initramfs-linux.img")
-            reuse_payload = args.resume and f"archisosearchuuid={uuid}" in previous_command and all((state / name).is_file() for name in names)
-            if not reuse_payload:
-                if args.resume:
-                    payload = state / f"payload-resume-{time.time_ns()}"
-                    payload.mkdir()
-                for name in names:
-                    run("xorriso", "-osirrox", "on", "-indev", str(iso), "-extract",
-                        f"/hyprflux/boot/x86_64/{name}", str(payload / name))
-            command += ["-kernel", str(payload / "vmlinuz-linux"), "-initrd", str(payload / "initramfs-linux.img"),
-                         "-append", f"archisobasedir=hyprflux archisosearchuuid={uuid} cow_spacesize=2G plymouth.enable=0 console=ttyS0,115200n8 hyprflux.test=1 hyprflux.testdisk={devices[args.disk_bus]} hyprflux.testswap={args.swap} hyprflux.profile={args.profile} systemd.mask=getty@tty1.service" + (" systemd.mask=systemd-timesyncd.service" if args.no_ntp or args.offline else "") + (" hyprflux.offline=1" if args.offline else "") + (" hyprflux.passwordlogin=1" if args.password_login else "") + (" hyprflux.virtualaudio=1" if args.virtual_audio else "")]
+            for name in ("vmlinuz-linux", "initramfs-linux.img"):
+                run("xorriso", "-osirrox", "on", "-indev", str(iso), "-extract",
+                    f"/hyprflux/boot/x86_64/{name}", str(state / name))
+            command += ["-kernel", str(state / "vmlinuz-linux"), "-initrd", str(state / "initramfs-linux.img"),
+                         "-append", f"archisobasedir=hyprflux archisosearchuuid={uuid} cow_spacesize=2G plymouth.enable=0 console=ttyS0,115200n8 hyprflux.test=1 hyprflux.testdisk={devices[args.disk_bus]} hyprflux.testswap={args.swap} hyprflux.drivers={args.drivers} systemd.mask=getty@tty1.service" + (" systemd.mask=systemd-timesyncd.service" if args.no_ntp or args.offline else "") + (" hyprflux.offline=1" if args.offline else "") + (" hyprflux.passwordlogin=1" if args.password_login else "") + (" hyprflux.virtualaudio=1" if args.virtual_audio else "")]
         command += ["-fsdev", f"local,id=src,path={source},security_model=none,readonly=on",
                     "-device", "virtio-9p-pci,fsdev=src,mount_tag=hyprflux"]
-        if args.package_cache:
-            command += ["-fsdev", f"local,id=pkgcache,path={args.package_cache},security_model=none,readonly=on",
-                        "-device", "virtio-9p-pci,fsdev=pkgcache,mount_tag=hyprflux-pkgcache"]
-            (state / "package-cache.txt").write_text(f"Read-only package seed: {args.package_cache}\nNormal guest pacman signature validation remains enabled.\n")
     (state / "command.txt").write_text("\n".join(command) + "\n")
     print(f"State and logs: {state}", flush=True)
     with (state / "qemu.log").open("wb") as err, (state / "serial.log").open("wb") as log:
@@ -468,6 +435,13 @@ def main():
                         send_serial(connection, wizard.pop(0)[1])
                         buffer = plain = b""
                     elif b"Installation failed" in plain or b"Installation cancelled" in plain:
+                        # The reason is drawn below the title: keep it in the log.
+                        until = time.monotonic() + 3
+                        while time.monotonic() < until:
+                            try:
+                                log.write(connection.recv(65536))
+                            except socket.timeout:
+                                pass
                         raise RuntimeError("The installer stopped; inspect serial.log")
                     continue
                 if not args.boot and not interrupted and (b"Arch Linux with the Hyprland desktop" in plain or b"No internet connection" in plain):
@@ -476,7 +450,7 @@ def main():
                 if not args.boot and not started and shell_ready(plain):
                     mount = "mkdir -p /run/hyprflux-source; mount -t 9p -o trans=virtio,version=9p2000.L,ro hyprflux /run/hyprflux-source"
                     task = "bash /run/hyprflux-source/tests/guest-install.sh" if args.install else "bash /run/hyprflux-source/tests/guest-smoke.sh"
-                    if args.offline and not (args.install or args.resume):
+                    if args.offline and not args.install:
                         task = "bash /run/hyprflux-source/tests/guest-offline-smoke.sh"
                     if args.network_diagnostics:
                         task = "bash /run/hyprflux-source/tests/guest-network-diagnostics.sh"
@@ -484,12 +458,8 @@ def main():
                         task = "bash /run/hyprflux-source/tests/guest-tui-preview.sh"
                     if args.embedded:
                         task = "HYPRFLUX_TEST_EMBEDDED=1 " + task
-                    if args.package_cache:
-                        task = "HYPRFLUX_TEST_PACKAGE_CACHE=1 " + task
                     if args.manual_layout:
                         task = "HYPRFLUX_TEST_MANUAL_LAYOUT=1 " + task
-                    if args.resume:
-                        task += " --resume"
                     command_line = mount + " && " + task
                     command_line += '; test_code=$?; [ "$test_code" -eq 0 ] || printf "\\nHYPRFLUX_TEST_FAILED guest-command-exit=%s\\n" "$test_code"\n'
                     send_serial(connection, command_line.encode())

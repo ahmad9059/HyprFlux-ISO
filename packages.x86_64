@@ -42,7 +42,7 @@ nano
 git
 sudo
 less
-reflector
+squashfs-tools
 pciutils
 python
 

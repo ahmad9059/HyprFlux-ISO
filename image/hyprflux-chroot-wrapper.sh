@@ -2,18 +2,16 @@
 # ============================================================================
 # hyprflux-chroot-wrapper.sh
 # ============================================================================
-# Runs INSIDE arch-chroot. Orchestrates HyprFlux installation with
-# chroot-safe adaptations.
+# Runs inside the image chroot while the ISO is built (see build-root.sh).
+# Installs the HyprFlux desktop for the account named in $1 from the local
+# package repository, without network access.
 #
-# Arguments:
-#   $1 = TARGET_USER (the user account created during installation)
-#   $2 = HAS_NVIDIA ("yes" or "no")
+# base-installer and base-dots are subdirectories of the HyprFlux repo. This
+# script replaces the interactive base-installer flow and runs its scripts one
+# by one, with shims for what a chroot cannot do.
 #
-# NOTE: base-installer and base-dots are merged into the HyprFlux repo
-# (base-installer/ and base-dots/ subdirs). This script replaces the
-# base-installer whiptail flow entirely and runs
-# individual install scripts in the correct order with shims to handle
-# chroot limitations (no systemd PID 1, no dbus, no PCI bus, etc.)
+# Everything here must be the same on every computer. Hardware-specific setup
+# belongs in airootfs/root/lib/configure-hardware.sh.
 # ============================================================================
 set -uo pipefail
 # NOTE: We intentionally do NOT use set -e here.
@@ -21,14 +19,6 @@ set -uo pipefail
 # reach Phase C to enable sddm, even if earlier phases have errors.
 
 TARGET_USER="$1"
-HAS_NVIDIA="$2"
-NVIDIA_DRIVER="${3:-nouveau}"
-XKB_LAYOUT="${4:-us}"
-XKB_VARIANT="${5:-}"
-INSTALL_PROFILE="${6:-full}"
-[[ "$INSTALL_PROFILE" == desktop || "$INSTALL_PROFILE" == full ]] || exit 1
-[[ "$NVIDIA_DRIVER" == open || "$NVIDIA_DRIVER" == nouveau ]] || exit 1
-[[ "$XKB_LAYOUT" =~ ^[a-zA-Z0-9_+-]+$ && "$XKB_VARIANT" =~ ^[a-zA-Z0-9_+-]*$ ]] || exit 1
 TARGET_HOME="/home/${TARGET_USER}"
 [[ $EUID -eq 0 && "$TARGET_USER" =~ ^[a-z][a-z0-9_-]{0,31}$ && "$TARGET_USER" != root ]] || exit 1
 id "$TARGET_USER" >/dev/null || exit 1
@@ -57,7 +47,8 @@ cleanup_wrapper() {
     # scripts/zsh.sh owns an additional temporary grant. Its EXIT cleanup may
     # be interrupted by stage-tree termination, so the outer owner revokes it too.
     rm -f /etc/sudoers.d/hyprflux-temp /etc/sudoers.d/99-hyprflux-temp
-    rm -f /usr/local/bin/chsh /usr/local/bin/gsettings /usr/local/bin/nwg-look /usr/local/bin/yay-iso
+    rm -f /usr/local/bin/chsh /usr/local/bin/gsettings /usr/local/bin/nwg-look
+    rm -f /usr/local/bin/mkinitcpio /usr/local/bin/grub-mkconfig /usr/local/bin/grub-install
     rm -f /tmp/hyprflux-module-env.sh
     rm -rf /tmp/hyprflux-dotfiles-backup
     if [[ -n "${STAGE_RUNNER:-}" ]]; then rm -f -- "$STAGE_RUNNER"; fi
@@ -65,54 +56,6 @@ cleanup_wrapper() {
 trap cleanup_wrapper EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-recover_pacman_lock() {
-    local lock="$1"
-    [[ -e "$lock" ]] || return 0
-    if ! command -v pgrep >/dev/null; then
-        echo '[ERROR] Cannot safely inspect package-manager processes; keeping database lock.'
-        return 1
-    fi
-    local process_status=0
-    pgrep -x 'pacman|yay|paru|pamac-daemon|packagekitd' >/dev/null || process_status=$?
-    if (( process_status != 1 )); then
-        echo '[ERROR] A package manager is running or inspection failed; keeping database lock.'
-        return 1
-    fi
-    echo '[Recovery] Removing stale pacman lock; no package manager is running.'
-    rm -f -- "$lock"
-}
-
-# Retain downloaded packages and retry transient HTTPS resets. A failed
-# transaction does not imply that the selected package set is invalid.
-rotate_mirrors() {
-    local destination="$1" candidate
-    candidate=$(mktemp "${destination}.XXXXXX") || return 1
-    if awk '/^[[:space:]]*Server[[:space:]]*=/ && !saved {saved=$0; next} {print} END {if(saved) print saved}' \
-        "$destination" > "$candidate"; then
-        chmod 644 "$candidate"
-        mv -f "$candidate" "$destination"
-    else
-        rm -f "$candidate"
-        return 1
-    fi
-}
-
-pacman_retry() {
-    local attempt attempts=5
-    for (( attempt=1; attempt<=attempts; attempt++ )); do
-        if pacman "$@"; then return 0; fi
-        if (( attempt < attempts )); then
-            echo "[WARN] Package transaction failed; retrying (${attempt}/${attempts})..."
-            if [[ -n "${RETRY_MIRRORLIST:-}" && -f "$RETRY_MIRRORLIST" ]]; then
-                rotate_mirrors "$RETRY_MIRRORLIST" \
-                    || echo '[WARN] Could not rotate mirror priority.'
-            fi
-            sleep 5
-        fi
-    done
-    return 1
-}
 
 desktop_commands_present() {
     pacman -Q waybar-git wlogout >/dev/null 2>&1 \
@@ -203,130 +146,11 @@ print('[OK] System D-Bus policies are well-formed.')
 DBUS_VALIDATE_EOF
 }
 
-configure_chaotic_aur() {
-    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
-        echo "==> Offline ISO package cache active; using local repository."
-        # Prepare the target's Chaotic-AUR keyring and mirrorlist from the
-        # offline repository packages. The installer restores the online
-        # pacman configuration after this wrapper and re-adds [chaotic-aur] so
-        # future updates keep using prebuilt binaries instead of compiling AUR.
-        pacman-key --init >/dev/null 2>&1 || true
-        pacman-key --populate archlinux >/dev/null 2>&1 || true
-        if [[ -d /opt/hyprflux/assets/chaotic-keyrings ]]; then
-            pacman-key --populate-from /opt/hyprflux/assets/chaotic-keyrings \
-                --populate chaotic >/dev/null 2>&1 || true
-        fi
-        pacman_retry -Sy --noconfirm || return 1
-        pacman_retry -S --needed --noconfirm chaotic-keyring chaotic-mirrorlist >/dev/null 2>&1 \
-            || { echo '[ERROR] Could not install cached Chaotic-AUR keyring/mirrorlist packages.'; return 1; }
-        pacman-key --populate archlinux >/dev/null 2>&1 || true
-        pacman-key --populate chaotic >/dev/null 2>&1 || return 1
-        return 0
-    fi
-    grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf \
-        && [[ -f /etc/pacman.d/chaotic-mirrorlist ]] && return 0
-    echo "==> Enabling Chaotic-AUR binary repository..."
-    local work fingerprint=3056513887B78AEB keyring mirrorlist
-    local local_key=/opt/hyprflux/assets/chaotic-key.asc
-    work=$(mktemp -d /tmp/chaotic-aur.XXXXXX) || return 1
-    if ! pacman-key --list-keys "$fingerprint" >/dev/null 2>&1; then
-        if [[ -r "$local_key" ]]; then
-            pacman-key --add "$local_key" >/dev/null 2>&1 || true
-        fi
-        if ! pacman-key --list-keys "$fingerprint" >/dev/null 2>&1; then
-            if ! timeout 60 pacman-key --recv-key "$fingerprint" --keyserver keyserver.ubuntu.com >/dev/null 2>&1; then
-                curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 60 \
-                    "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${fingerprint}" \
-                    -o "$work/key.asc" || { rm -rf "$work"; return 1; }
-                pacman-key --add "$work/key.asc" >/dev/null || { rm -rf "$work"; return 1; }
-            fi
-        fi
-        pacman-key --lsign-key "$fingerprint" >/dev/null || { rm -rf "$work"; return 1; }
-    fi
-    # Use seeded ISO cache packages when available, avoiding extra downloads.
-    keyring=""; mirrorlist=""
-    for candidate in /var/cache/pacman/pkg/chaotic-keyring-*.pkg.tar.zst; do
-        [[ -f "$candidate" ]] && keyring="$candidate" && break
-    done
-    for candidate in /var/cache/pacman/pkg/chaotic-mirrorlist-*.pkg.tar.zst; do
-        [[ -f "$candidate" ]] && mirrorlist="$candidate" && break
-    done
-    if [[ -z "$keyring" ]]; then
-        keyring="$work/chaotic-keyring.pkg.tar.zst"
-        curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
-            -o "$keyring" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst \
-            || { rm -rf "$work"; return 1; }
-    fi
-    if [[ -z "$mirrorlist" ]]; then
-        mirrorlist="$work/chaotic-mirrorlist.pkg.tar.zst"
-        curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
-            -o "$mirrorlist" https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst \
-            || { rm -rf "$work"; return 1; }
-    fi
-    pacman -U --noconfirm "$keyring" || { rm -rf "$work"; return 1; }
-    pacman-key --populate chaotic >/dev/null || { rm -rf "$work"; return 1; }
-    pacman -U --noconfirm "$mirrorlist" || { rm -rf "$work"; return 1; }
-    rm -rf "$work"
-    if ! grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf; then
-        printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n' >> /etc/pacman.conf
-    fi
-    pacman_retry -Sy || return 1
-}
-
-install_desktop_aur() {
-    local attempt
-    for attempt in 1 2 3; do
-        if desktop_commands_present; then return 0; fi
-        if ! grep -Eq '^[[:space:]]*\[chaotic-aur\]' /etc/pacman.conf; then
-            configure_chaotic_aur || true
-        fi
-        # waybar-git and wlogout are installed as prebuilt packages from the
-        # Chaotic-AUR binary repository, never compiled from source.
-        pacman_retry -S --needed --noconfirm waybar-git wlogout || true
-        if desktop_commands_present; then return 0; fi
-        rotate_mirrors "$RETRY_MIRRORLIST" || true
-    done
-    echo '[ERROR] Required Waybar/wlogout binary installation failed.'
-    return 1
-}
-
 echo "============================================"
 echo "  HyprFlux Chroot Wrapper"
 echo "============================================"
 echo "  User:   ${TARGET_USER}"
-echo "  NVIDIA: ${HAS_NVIDIA}"
 echo "============================================"
-echo ""
-
-# ============================================================================
-# PRE-FLIGHT CHECKS
-# ============================================================================
-
-echo "==> Pre-flight checks..."
-
-# Check filesystem is writable
-if ! touch /tmp/.write_test 2>/dev/null; then
-    echo "    [ERROR] Filesystem is read-only! Cannot continue."
-    exit 1
-fi
-rm -f /tmp/.write_test
-
-# Check available disk space (need at least 5GB free)
-AVAILABLE_KB=$(df / | tail -1 | awk '{print $4}')
-AVAILABLE_GB=$((AVAILABLE_KB / 1024 / 1024))
-if [[ $AVAILABLE_GB -lt 5 ]]; then
-    echo "    [WARN] Low disk space: ${AVAILABLE_GB}GB free (recommend 5GB+)"
-else
-    echo "    Disk space OK: ${AVAILABLE_GB}GB free"
-fi
-
-# Check internet connectivity
-if ! curl -s --max-time 5 https://archlinux.org >/dev/null 2>&1; then
-    echo "    [WARN] Internet connectivity check failed"
-else
-    echo "    Internet connectivity OK"
-fi
-
 echo ""
 
 # ============================================================================
@@ -335,14 +159,6 @@ echo ""
 
 echo "==> Phase 0: Setting up chroot environment..."
 
-# --- Crash recovery ---
-# If an older wrapper died mid-Phase-A, its systemctl shim may still be in
-# place. Restore the real binary before any module can rebuild the initramfs.
-if [[ -f /usr/bin/systemctl.real ]]; then
-    cp /usr/bin/systemctl.real /usr/bin/systemctl
-    rm -f /usr/bin/systemctl.real
-    echo "    [Recovery] Restored real systemctl from a previous interrupted run."
-fi
 if ! file -L /usr/bin/systemctl 2>/dev/null | grep -q 'ELF'; then
     echo "    [ERROR] /usr/bin/systemctl is not the real ELF binary; aborting before initramfs generation." >&2
     exit 1
@@ -352,7 +168,6 @@ fi
 # executable into the initramfs; copying a shell shim there breaks
 # initrd-cleanup.service because systemctl.real is not included in the image.
 # Real systemctl detects chroot/offline operation and safely skips runtime work.
-rm -f /usr/local/bin/systemctl-shim
 
 # --- chsh shim ---
 # Shell is already set via usermod; chsh would hang in chroot due to PAM
@@ -381,6 +196,14 @@ exit 0
 NWGLOOK_SHIM
 chmod +x /usr/local/bin/nwg-look
 
+# --- boot shims ---
+# The bootloader and the initramfs depend on the computer: the installer makes
+# both. Probing disks here would also inspect the build host.
+for command in mkinitcpio grub-mkconfig grub-install; do
+    printf '#!/bin/bash\necho "[shim] %s is run by the installer" >&2\n' "$command" > "/usr/local/bin/$command"
+    chmod +x "/usr/local/bin/$command"
+done
+
 # --- Temporary FULL passwordless sudo (removed at cleanup) ---
 echo "${TARGET_USER} ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/hyprflux-temp
 chmod 440 /etc/sudoers.d/hyprflux-temp
@@ -389,35 +212,10 @@ chmod 440 /etc/sudoers.d/hyprflux-temp
 rm -f /etc/sudoers.d/hyprflux-pacman
 visudo -cf /etc/sudoers.d/hyprflux-temp || exit 1
 
-# A usable desktop must not depend on an optional AUR/application batch.
-recover_pacman_lock /var/lib/pacman/db.lck || exit 1
-for mirror in \
-    'https://geo.mirror.pkgbuild.com/$repo/os/$arch' \
-    'https://fastly.mirror.pkgbuild.com/$repo/os/$arch' \
-    'https://mirrors.mit.edu/archlinux/$repo/os/$arch' \
-    'https://mirror.rackspace.com/archlinux/$repo/os/$arch' \
-    'https://mirror.fcix.net/archlinux/$repo/os/$arch' \
-    'https://ftp.halifax.rwth-aachen.de/archlinux/$repo/os/$arch'; do
-    grep -Fxq "Server = $mirror" /etc/pacman.d/mirrorlist \
-        || printf 'Server = %s\n' "$mirror" >> /etc/pacman.d/mirrorlist
-done
-RETRY_MIRRORLIST=/etc/pacman.d/mirrorlist
-OFFLINE_CACHE=false
-if grep -Eq '^[[:space:]]*\[hyprflux-offline\]' /etc/pacman.conf \
-    && { [[ -s /var/cache/pacman/pkg/hyprflux-offline.db ]] || [[ -s /var/cache/pacman/pkg/hyprflux-offline.db.tar.gz ]]; }; then
-    OFFLINE_CACHE=true
-fi
-if configure_chaotic_aur; then
-    :
-else
-    echo '[WARN] Chaotic-AUR setup failed; binary AUR packages may be unavailable.'
-    pacman_retry -Sy --noconfirm || { echo '[ERROR] Package database sync failed.'; exit 1; }
-fi
-
-# Never run a full system upgrade here: cached build packages are already
-# current and -S --needed installs only what is missing, using the target
-# cache seeded from the ISO.
-pacman_retry -S --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
+pacman -Sy --noconfirm || exit 1
+# Later updates use prebuilt AUR packages from this repository.
+pacman -S --needed --noconfirm chaotic-keyring chaotic-mirrorlist || exit 1
+pacman -S --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
     kitty foot rofi swaync networkmanager pipewire pipewire-audio pipewire-pulse pipewire-alsa pipewire-jack wireplumber sof-firmware \
     xdg-desktop-portal-hyprland xdg-desktop-portal-gtk polkit hyprpolkitagent \
     xorg-xwayland zsh \
@@ -431,9 +229,6 @@ pacman_retry -S --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
     otf-font-awesome mpv plymouth bc libspng \
     || { echo '[ERROR] Essential desktop package transaction failed.'; exit 1; }
 
-# Chaotic-AUR provides prebuilt binaries for AUR names (waybar-git, wlogout,
-# visual-studio-code-bin, ...) so packages download instead of compiling.
-# Configuring it also syncs the package databases needed by the transaction.
 # zsh.sh in Phase A installs zsh; we set the shell after that runs.
 # Here we ensure at minimum /bin/bash is set so 'su -' works reliably.
 usermod -s /bin/bash "${TARGET_USER}" 2>/dev/null || true
@@ -506,8 +301,8 @@ run_as_user() {
     fi
 
     echo "    Running ${script_name}..."
-    # Full downloads/builds a much larger bundle than ordinary components.
-    [[ "$script_name" == 01-hypr-pkgs.sh && "$INSTALL_PROFILE" == full ]] && stage_seconds=7200
+    # A much larger bundle than the ordinary components.
+    [[ "$script_name" == 01-hypr-pkgs.sh ]] && stage_seconds=7200
     if run_stage "$stage_seconds" su - "${TARGET_USER}" -s /bin/bash -c "
         export HOME=\"${TARGET_HOME}\"
         export PATH=\"/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin\"
@@ -540,17 +335,13 @@ chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/HyprFlux/logs"
 # ISO profiles; do not run the optional third-party repository bootstrap here.
 cp "${HYPRFLUX_DIR}/scripts/zsh.sh" "${INSTALL_SCRIPTS}/zsh.sh" 2>/dev/null || true
 chmod +x "${INSTALL_SCRIPTS}/zsh.sh" 2>/dev/null || true
-echo '[A0] Using official repositories + direct AUR helper setup (A3).'
-echo '    Optional Chaotic-AUR repository bootstrap is not required by ISO profiles.'
-
 # Upstream Global_functions enables `set -e`, which aborts whole component
 # scripts on a single optional package/network failure. Remove it so failures
 # are reported and processing continues; the wrapper validates the final state.
 if [[ -f "${INSTALL_SCRIPTS}/Global_functions.sh" ]]; then
     sed -i '/^[[:space:]]*set -e[[:space:]]*$/d' "${INSTALL_SCRIPTS}/Global_functions.sh"
-    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
-        sed -i 's|^ISAUR=.*|ISAUR="sudo pacman"|' "${INSTALL_SCRIPTS}/Global_functions.sh"
-    fi
+    # AUR packages are in the local repository as well.
+    sed -i 's|^ISAUR=.*|ISAUR="sudo pacman"|' "${INSTALL_SCRIPTS}/Global_functions.sh"
 fi
 
 # A1: Base packages
@@ -561,106 +352,24 @@ run_as_user "${INSTALL_SCRIPTS}/00-base.sh"
 echo "[A2] Configuring pacman..."
 run_as_user "${INSTALL_SCRIPTS}/pacman.sh"
 
-# A3: Install yay AUR helper (binary package from Chaotic-AUR/cache first)
-echo "[A3] Installing yay AUR helper..."
-if ! command -v yay >/dev/null; then
-    pacman_retry -S --needed --noconfirm yay-bin >/dev/null 2>&1 || true
-fi
-if ! command -v yay >/dev/null; then
-    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
-        echo "    [OK] Offline cache active; pacman will install cached packages directly."
-    else
-        run_as_user "${INSTALL_SCRIPTS}/yay.sh"
-    fi
-fi
-
-# Verify yay was installed and is in PATH
-if ! command -v yay &>/dev/null && ! su - "${TARGET_USER}" -s /bin/bash -c "command -v yay" &>/dev/null; then
-    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then
-        echo "    [OK] Offline cache active; using pacman directly (no AUR helper needed)."
-    else
-        echo "    [WARN] yay not found in PATH after installation, retrying from AUR..."
-        # NOTE: yay-bin is AUR-only — `pacman -S yay-bin` can never succeed.
-        # Clone the PKGBUILD and makepkg as the target user (sudo is passwordless
-        # here via the Phase-0 sudoers drop-in).
-        su - "${TARGET_USER}" -s /bin/bash -c "
-            cd /tmp || exit 1
-            rm -rf yay-bin
-            git clone --depth=1 https://aur.archlinux.org/yay-bin.git yay-bin 2>/dev/null || exit 1
-            cd yay-bin || exit 1
-            makepkg -si --noconfirm 2>/dev/null
-        " || echo "    [WARN] yay fallback build failed (AUR packages will not install)"
-    fi
-fi
-
-# Ensure yay is in the user's PATH by creating a symlink if needed
-if [[ -f /usr/bin/yay ]] && [[ ! -L /usr/local/bin/yay ]]; then
-    ln -sf /usr/bin/yay /usr/local/bin/yay 2>/dev/null || true
-fi
-
-# Export yay path for scripts that source Global_functions.sh
-YAY_PATH=$(command -v yay || su - "${TARGET_USER}" -s /bin/bash -c "command -v yay" 2>/dev/null || echo "")
-export YAY_PATH
-if [[ -n "$YAY_PATH" ]]; then
-    echo "    yay is available at: $YAY_PATH"
-    # Create wrapper to ensure yay is always found
-    cat > /usr/local/bin/yay-iso << YAY_EOF
-#!/bin/bash
-exec "$YAY_PATH" "\$@"
-YAY_EOF
-    chmod +x /usr/local/bin/yay-iso
-else
-    echo "    [WARN] yay installation may have failed. AUR packages will not install."
-fi
+# A3: AUR helper for the user's own later installations
+echo "[A3] Installing yay..."
+pacman -S --needed --noconfirm yay-bin || exit 1
 
 # A4: Hyprland packages
 echo "[A4] Installing Hyprland ecosystem packages..."
-# Install the session-critical AUR components BEFORE optional multi-gigabyte
-# application batches. A timed-out media bundle must not leave Waybar missing.
-install_desktop_aur || exit 1
-# Patch Global_functions.sh to ensure ISAUR is set correctly for chroot
-if [[ -f "${INSTALL_SCRIPTS}/Global_functions.sh" ]]; then
-    # Backup original
-    cp "${INSTALL_SCRIPTS}/Global_functions.sh" "${INSTALL_SCRIPTS}/Global_functions.sh.bak"
-    # Replace the ISAUR line to use a fallback
-    sed -i 's/^ISAUR=$(command -v yay || command -v paru)/ISAUR=$(command -v yay || command -v paru || echo "\/usr\/bin\/yay")/' "${INSTALL_SCRIPTS}/Global_functions.sh"
-fi
-if [[ "$INSTALL_PROFILE" == full ]]; then
-    run_as_user "${INSTALL_SCRIPTS}/01-hypr-pkgs.sh"
-else
-    echo '    Desktop essentials installed; extended application bundle not selected.'
-fi
+pacman -S --needed --noconfirm waybar-git wlogout || exit 1
+desktop_commands_present || exit 1
+run_as_user "${INSTALL_SCRIPTS}/01-hypr-pkgs.sh"
 
-# A4b: Record missing optional applications without repeating expensive builds.
-if [[ "$INSTALL_PROFILE" == full ]]; then
-AUR_PACKAGES=(mpvpaper waybar-git visual-studio-code-bin 64gram-desktop-bin vesktop \
-              foliate localsend-bin tuxedo-bin claude-code opencode-bin openai-codex-bin \
-              freedownloadmanager)
+# A4b: build-root.sh refuses an image with missing applications.
 AUR_MISSING=()
-for _aur_pkg in "${AUR_PACKAGES[@]}"; do
-  if ! su - "${TARGET_USER}" -s /bin/bash -c "command -v yay >/dev/null 2>&1 && yay -Q $_aur_pkg >/dev/null 2>&1" 2>/dev/null; then
-    AUR_MISSING+=("$_aur_pkg")
-  fi
+for package in mpvpaper waybar-git visual-studio-code-bin 64gram-desktop-bin vesktop \
+    foliate localsend-bin tuxedo-bin claude-code opencode-bin openai-codex-bin freedownloadmanager; do
+    pacman -Q "$package" >/dev/null 2>&1 || AUR_MISSING+=("$package")
 done
 record_missing_applications /var/log/hyprflux-installer/missing-applications.txt "${AUR_MISSING[@]}"
-if [ ${#AUR_MISSING[@]} -gt 0 ]; then
-  echo "    [WARN] AUR packages missing after Phase A: ${AUR_MISSING[*]}"
-  echo "           Optional applications are recorded for manual recovery; no repeated hour-long build loops."
-  if [ ${#AUR_MISSING[@]} -gt 0 ]; then
-    echo "    [WARN] AUR packages still missing: ${AUR_MISSING[*]}"
-    echo "           After login: yay -S --needed <package>"
-    echo "           Last lines of the install log for diagnosis:"
-    _pkg_log=("${TARGET_HOME}/HyprFlux/logs/installer/"*_hypr-pkgs.log)
-    tail -25 "${_pkg_log[@]}" 2>/dev/null | sed 's/^/           /'
-  else
-    echo "    [OK] All missing AUR packages installed during retry."
-  fi
-fi
-unset _aur_pkg AUR_PACKAGES AUR_MISSING AUR_STILL_MISSING _pkg_log
-else
-    rm -f /var/log/hyprflux-installer/missing-applications.txt
-fi
-printf '%s\n' "$INSTALL_PROFILE" > /etc/hyprflux-install-profile
+echo full > /etc/hyprflux-install-profile
 
 # A5: PipeWire audio
 echo "[A5] Installing PipeWire audio stack..."
@@ -669,11 +378,7 @@ echo '    Required audio packages verified; user-service activation is deferred 
 
 # A6: Fonts
 echo "[A6] Installing fonts..."
-if [[ "$INSTALL_PROFILE" == full ]]; then
-    run_as_user "${INSTALL_SCRIPTS}/fonts.sh"
-else
-    echo '    Desktop fonts are already installed; skipping the extended font collection.'
-fi
+run_as_user "${INSTALL_SCRIPTS}/fonts.sh"
 
 # A7: Hyprland compositor
 echo "[A7] Installing Hyprland compositor..."
@@ -687,26 +392,6 @@ run_as_user "${INSTALL_SCRIPTS}/bluetooth.sh"
 echo "[A9] Installing SDDM..."
 run_as_user "${INSTALL_SCRIPTS}/sddm.sh"
 
-# A10: NVIDIA drivers (conditional)
-if [[ "${HAS_NVIDIA}" == "yes" ]]; then
-    if [[ "$NVIDIA_DRIVER" == open ]]; then
-        echo '[A10] Installing current NVIDIA open drivers and matching kernel headers...'
-        pacman_retry -S --needed --noconfirm linux-headers nvidia-open-dkms nvidia-utils nvidia-settings \
-            || { echo '[ERROR] NVIDIA driver installation failed.'; exit 1; }
-        mkdir -p /etc/mkinitcpio.conf.d /etc/modprobe.d
-        echo 'MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)' > /etc/mkinitcpio.conf.d/90-hyprflux-nvidia.conf
-        echo 'options nvidia_drm modeset=1 fbdev=1' > /etc/modprobe.d/hyprflux-nvidia.conf
-        for kernel in /usr/lib/modules/*; do
-            [[ -f "$kernel/pkgbase" ]] || continue
-            modinfo -k "${kernel##*/}" nvidia >/dev/null || exit 1
-        done
-    else
-        echo '[A10] Using in-kernel Nouveau with Mesa (legacy/recovery option).'
-    fi
-else
-    echo "[A10] Skipping NVIDIA (not detected)"
-fi
-
 # A11: Zsh + Oh My Zsh
 echo "[A11] Installing Zsh + Oh My Zsh..."
 run_as_user "${INSTALL_SCRIPTS}/zsh.sh"
@@ -719,15 +404,9 @@ run_as_user "${INSTALL_SCRIPTS}/thunar.sh"
 echo "[A13] Installing xdg-desktop-portal-hyprland..."
 run_as_user "${INSTALL_SCRIPTS}/xdph.sh"
 
-# A14: (removed — SDDM theme ships via HyprFlux module 06-sddm)
-
 # A15: Dotfiles (verifies merged base-dots; config deployed once by module 02)
 echo "[A15] Installing Hyprland dotfiles..."
 run_as_user "${INSTALL_SCRIPTS}/dotfiles-main.sh"
-
-# A16: Final check
-echo "[A16] Running final check..."
-echo '    Using ISO final validation below; legacy audit uses obsolete package names.'
 
 echo ""
 echo "    Phase A complete."
@@ -792,7 +471,8 @@ MODULE_ENV_EOF
 if [[ -d "${HYPRFLUX_DIR}/modules" ]]; then
     for module in "${HYPRFLUX_DIR}"/modules/[0-9]*.sh; do
         [[ ! -f "$module" ]] && continue
-        
+        # Detects the graphics card and sensors: the installer runs it.
+        [[ "$module" == */16-hardware-detect.sh ]] && continue
         module_name=$(basename "$module")
         module_script="$module"
         # The pinned Neovim config is cloned now from the local cache; Lazy,
@@ -849,29 +529,6 @@ validate_waybar "${TARGET_HOME}/.config/waybar" || exit 1
 # output here; do not patch Foot, recolor icons, or install parallel launchers.
 runuser -u "$TARGET_USER" -- env HOME="$TARGET_HOME" foot --check-config || exit 1
 
-# A chroot has no desktop session. Do not persist its guessed 1080p mode or
-# live-environment DRM card numbers (those can change after driver installation).
-if [[ -d "${TARGET_HOME}/.config/hypr" ]]; then
-    cat > "${TARGET_HOME}/.config/hypr/monitors.lua" <<'MONITORS_EOF'
--- Use the connected display's native mode, not the installer's display.
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
-MONITORS_EOF
-    printf 'monitor=,preferred,auto,1\n' > "${TARGET_HOME}/.config/hypr/monitors.conf"
-    gpu_env="${TARGET_HOME}/.config/hypr/UserConfigs/env-variables.lua"
-    if [[ -f "$gpu_env" ]]; then
-        sed -i '/hl\.env("AQ_DRM_DEVICES",/d' "$gpu_env"
-    fi
-fi
-
-if [[ "$HAS_NVIDIA" == yes && "$NVIDIA_DRIVER" == nouveau ]]; then
-    gpu_env="${TARGET_HOME}/.config/hypr/UserConfigs/env-variables.lua"
-    if [[ -f "$gpu_env" ]]; then
-        # Upstream detects the vendor, not the selected kernel driver. Its
-        # NVIDIA GBM/VAAPI overrides are invalid when running Nouveau.
-        sed -i '/>>> GPU_CONFIG_START >>>/,/>>> GPU_CONFIG_END <<</{ />>> GPU_CONFIG/!d; }' "$gpu_env"
-    fi
-fi
-
 # ============================================================================
 # PHASE C: Enable system services
 # ============================================================================
@@ -884,15 +541,6 @@ if command -v zsh &>/dev/null; then
     usermod -s "$(command -v zsh)" "${TARGET_USER}" 2>/dev/null \
         && echo "    Shell set to zsh for ${TARGET_USER}." \
         || echo "    [WARN] Could not set zsh shell (non-fatal)"
-fi
-
-# Ensure sddm is installed -- check for the systemd service unit file,
-# not the binary (which may not be in PATH even when installed).
-if [[ ! -f /usr/lib/systemd/system/sddm.service ]]; then
-    echo "    [WARN] sddm service not found -- installing now as fallback..."
-    pacman -S --noconfirm --needed sddm 2>/dev/null \
-        && echo "    sddm installed." \
-        || echo "    [WARN] Could not install sddm via pacman"
 fi
 
 # Enable display manager and core services
@@ -1054,8 +702,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hyprflux-start-waybar.sh")
 end)
 LUA_EOF
-    printf '\nhl.config({ input = { kb_layout = "%s", kb_variant = "%s" } })\n' \
-        "$XKB_LAYOUT" "$XKB_VARIANT" >> "${TARGET_HOME}/.config/hypr/hyprland.lua"
+    printf '\nhl.config({ input = { kb_layout = "us", kb_variant = "" } })\n' >> "${TARGET_HOME}/.config/hypr/hyprland.lua"
 fi
 
 # Fix ownership
@@ -1078,17 +725,11 @@ rm -f /etc/sudoers.d/hyprflux-temp
 rm -f /usr/local/bin/chsh
 rm -f /usr/local/bin/gsettings
 rm -f /usr/local/bin/nwg-look
-rm -f /usr/local/bin/yay-iso
+rm -f /usr/local/bin/mkinitcpio /usr/local/bin/grub-mkconfig /usr/local/bin/grub-install
 rm -f "${CONFIG_ENV_FILE}" /tmp/hyprflux-03-neovim.sh /tmp/hyprflux-10-tmux.sh /tmp/hyprflux-gitconfig
 
-# Restore original Global_functions.sh if backed up
-if [[ -f "${INSTALL_SCRIPTS}/Global_functions.sh.bak" ]]; then
-    mv "${INSTALL_SCRIPTS}/Global_functions.sh.bak" "${INSTALL_SCRIPTS}/Global_functions.sh"
-fi
-
-# Install logs are archived by hyprflux-install.sh at final cleanup to
-# /var/log/hyprflux-installer/install-logs/ and the temporary ~/HyprFlux
-# checkout is removed so fresh installations have only standard user folders.
+# build-root.sh archives the logs and removes the ~/HyprFlux checkout, so fresh
+# installations have only standard user folders.
 
 # Remove install-only artifacts from the target home and prevent XDG
 # user-dirs-update from recreating an unwanted ~/Projects folder at login.

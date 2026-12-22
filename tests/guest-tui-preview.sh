@@ -16,8 +16,7 @@ setsid bash -c '
     # Everything that could write to a disk is out of reach in this script.
     partition_disk() { exit 90; }
     initialize_installer
-    INSTALL_HAS_NVIDIA=yes
-    lspci() { echo "01:00.0 VGA compatible controller: NVIDIA Corporation AD107 [GeForce RTX 4060]"; }
+    INSTALL_DRIVERS="nvidia amd" _NVIDIA_CARD=yes
     echo HYPRFLUX_TUI_PREVIEW_READY > /dev/ttyS0
     run_wizard
     INSTALL_START_SECONDS=$((SECONDS - 107))

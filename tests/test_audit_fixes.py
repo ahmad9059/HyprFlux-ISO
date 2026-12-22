@@ -68,21 +68,8 @@ class AuditFixTests(unittest.TestCase):
             if parent_disk /dev/rootpart; then exit 16; fi
         ''')
 
-    def test_branding_override_does_not_follow_vendor_symlink(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / 'etc').mkdir()
-            (root / 'usr/lib').mkdir(parents=True)
-            vendor = root / 'usr/lib/os-release'
-            vendor.write_text('ID=arch\nNAME="Arch Linux"\n')
-            (root / 'etc/os-release').symlink_to('../usr/lib/os-release')
-            self.check(f'source airootfs/root/lib/common.sh\nwrite_os_release {temp!r}')
-            self.assertEqual(vendor.read_text(), 'ID=arch\nNAME="Arch Linux"\n')
-            self.assertFalse((root / 'etc/os-release').is_symlink())
-            self.assertIn('ID_LIKE=arch', (root / 'etc/os-release').read_text())
-
     def test_successful_full_recovery_removes_old_missing_report(self):
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        wrapper = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
         function = 'record_missing_applications() {' + wrapper.split('record_missing_applications() {', 1)[1].split('\n}', 1)[0] + '\n}'
         with tempfile.TemporaryDirectory() as temp:
             report = Path(temp) / 'missing.txt'
@@ -92,32 +79,6 @@ class AuditFixTests(unittest.TestCase):
                 record_missing_applications {str(report)!r}
                 [[ ! -e {str(report)!r} ]]
             ''')
-
-    def test_keyring_preflight_is_bounded_after_disk_setup_before_install(self):
-        source = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
-        main = source.split('main() {', 1)[1]
-        self.assertLess(main.index('partition_disk'), main.index('prepare_installation'))
-        self.assertLess(main.index('prepare_installation'), main.index('step_base_install'))
-        service = (ROOT / 'airootfs/etc/systemd/system/pacman-init.service').read_text()
-        self.assertNotIn('time-sync.target', service)
-        self.assertIn('TimeoutStartSec=120s', service)
-        self.assertFalse(os.path.lexists(ROOT / 'airootfs/etc/systemd/system/sysinit.target.wants/systemd-time-wait-sync.service'))
-        self.check('''
-            source airootfs/root/hyprflux-install.sh
-            start_progress() { PROGRESS_LOG=/dev/null; }
-            stop_progress() { :; }
-            configure_parallel_downloads() { :; }
-            mirrors_ready=false
-            refresh_mirrors() { mirrors_ready=true; }
-            timeout() {
-                [[ $1 == --kill-after=5s && ( $2 == 125 || $2 == 180 ) ]] || return 99
-                shift 2; "$@"
-            }
-            systemctl() { [[ "$*" == 'start pacman-init.service' ]]; }
-            pacman() { [[ $mirrors_ready == true && "$*" == '-Sy --needed --noconfirm archlinux-keyring' ]]; }
-            prepare_installation
-            [[ $INSTALL_PREFLIGHT_READY == true ]]
-        ''')
 
     def test_no_ntp_clock_acknowledgement_is_explicit_and_non_destructive(self):
         self.check('''
@@ -130,41 +91,6 @@ class AuditFixTests(unittest.TestCase):
             status=0; confirm_install_clock || status=$?
             [[ $status == "$STEP_SKIP" ]]
         ''')
-
-    def test_empty_live_mirrors_get_https_fallback_when_ranking_fails(self):
-        with tempfile.TemporaryDirectory() as temp:
-            mirrors = Path(temp) / 'mirrorlist'
-            mirrors.write_text('# No active servers in fresh live environment\n')
-            self.check(f'''
-                source airootfs/root/lib/common.sh
-                timeout() {{ [[ $1 == 12 && $2 == reflector ]]; return 124; }}
-                refresh_mirrors {str(mirrors)!r}
-            ''')
-            self.assertEqual(mirrors.read_text().splitlines(), [
-                'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch',
-                'Server = https://fastly.mirror.pkgbuild.com/$repo/os/$arch',
-                'Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch',
-                'Server = https://mirrors.mit.edu/archlinux/$repo/os/$arch',
-                'Server = https://mirror.fcix.net/archlinux/$repo/os/$arch',
-            ])
-
-    def test_preflight_failure_cancels_cleanly_without_wiping(self):
-        result = self.check('''
-            source airootfs/root/hyprflux-install.sh
-            start_progress() { PROGRESS_LOG=/dev/null; }
-            stop_progress() { :; }
-            tui_draw() { :; }
-            configure_parallel_downloads() { :; }
-            refresh_mirrors() { :; }
-            timeout() { return 124; }
-            log_warn() { printf 'PREFLIGHT_CANCELLED\\n'; }
-            tui_menu() { return 130; }
-            sgdisk() { exit 90; }
-            prepare_installation
-            printf 'WRONGLY_CONTINUED\\n'
-        ''')
-        self.assertIn('PREFLIGHT_CANCELLED', result.stdout)
-        self.assertNotIn('WRONGLY_CONTINUED', result.stdout)
 
     def test_required_signing_fails_without_a_key(self):
         env = {**os.environ, 'HYPRFLUX_SIGNING_KEY': '', 'HYPRFLUX_REQUIRE_SIGNATURE': '1'}
@@ -184,7 +110,7 @@ class AuditFixTests(unittest.TestCase):
                 source airootfs/root/hyprflux-install.sh
                 scratch={temp!r}
                 MOUNT_POINT="$scratch/root"
-                INSTALL_BOOT_MODE=bios INSTALL_PROFILE=desktop
+                INSTALL_BOOT_MODE=bios
                 mountpoint() {{ return 0; }}
                 df() {{ printf 'Avail\\n67108864\\n'; }}
             ''' + manual + '\n' + block)
@@ -215,14 +141,13 @@ class AuditFixTests(unittest.TestCase):
     def test_full_acceptance_audits_repository_and_extended_apps(self):
         driver = (ROOT / 'tests/guest-install.sh').read_text()
         block = driver.split('# Full-profile package acceptance', 1)[1].split('# Test-only autologin', 1)[0]
-        # Discard the descriptive comment remainder, preserving the real block.
-        block = block[block.index('if [[ "$INSTALL_PROFILE"'):]
+        block = block[block.index('arch-chroot'):]
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / 'var/log/hyprflux-installer').mkdir(parents=True)
-            self.check(f'''MOUNT_POINT={temp!r}; INSTALL_PROFILE=full
+            self.check(f'''MOUNT_POINT={temp!r}
                 arch-chroot() {{ [[ "$*" == *'pacman -Q inxi '* && "$*" == *'freedownloadmanager papirus-icon-theme' ]]; }}
             ''' + block)
-            result = bash(f'''set -euo pipefail; MOUNT_POINT={temp!r}; INSTALL_PROFILE=full
+            result = bash(f'''set -euo pipefail; MOUNT_POINT={temp!r}
                 arch-chroot() {{ return 1; }}
             ''' + block)
             self.assertNotEqual(result.returncode, 0)

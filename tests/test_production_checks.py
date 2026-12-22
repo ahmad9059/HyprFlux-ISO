@@ -10,7 +10,7 @@ from test_installer import ROOT, bash
 
 class ProductionChecksTests(unittest.TestCase):
     def test_installer_policy_validation_fails_closed_without_repair(self):
-        source = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        source = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
         function = 'validate_dbus_policies() {' + source.split('validate_dbus_policies() {', 1)[1].split('\n}', 1)[0] + '\n}'
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp) / 'usr/share/dbus-1/system.d'

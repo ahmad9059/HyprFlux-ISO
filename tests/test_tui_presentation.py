@@ -185,15 +185,10 @@ class PresentationTests(unittest.TestCase):
     def test_progress_follows_real_installer_output(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / 'log'
-            packages = 'Package (4)  New Version\ninstalling a...\ninstalling b...\n'
-            for text, percent in (('nothing yet\n', 0), (packages, 40),
-                                  (packages + 'installing c...\ninstalling d...\n( 5/10) Updating icon theme caches...\n', 90),
-                                  ('copying (0%) a.pkg.tar.zst\ncopying (37%) firefox-133.0-1-x86_64.pkg.tar.zst\n', 37),
-                                  (packages + 'Package (9)\ninstalling c...\ninstalling d...\ninstalling e...\n', 80),
-                                  ('==> Phase 0: Setup\n' + packages, 16),
-                                  ('==> Phase 0: Setup\n==> Phase A: base\n[A8] Bluetooth\n', 83),
-                                  ('==> Phase 0: Setup\n[A4] Desktop\n' + '[OK] Package x has been successfully installed!\n' * 20, 61),
-                                  ('==> Phase 0: Setup\n    [B] 16-hardware-detect.sh...\n', 99)):
+            for text, percent in (('nothing yet\n', 0), ('copying (0%)\ncopying (37%)\n', 37),
+                                  ('==> Creating the account flux\n', 15),
+                                  ('==> Installing the GRUB bootloader\n  -> Running build hook: [base]\n', 34),
+                                  ('==> Creating the boot menu\n', 90)):
                 with self.subTest(text=text):
                     log.write_text(text)
                     self.assertEqual(self.check(f'_stage_percent {str(log)!r}'), str(percent))
@@ -202,7 +197,7 @@ class PresentationTests(unittest.TestCase):
         installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         ranges = [(int(a), int(b or a)) for a, b in
                   re.findall(r'(?:start_progress|run_with_progress) "[^"]+" (\d+)(?: (\d+))?', installer)]
-        self.assertGreater(len(ranges), 10)
+        self.assertGreater(len(ranges), 5)
         self.assertEqual((ranges[0][0], ranges[-1][1]), (0, 100))
         for (_, end), (start, stop) in zip(ranges, ranges[1:]):
             self.assertLessEqual(end, start)

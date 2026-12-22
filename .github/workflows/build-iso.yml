@@ -11,8 +11,8 @@ on:
       compression:
         description: Compression recipe (match the candidate being tested)
         type: choice
-        options: [xz, zstd]
-        default: xz
+        options: [zstd, xz]
+        default: zstd
 
 concurrency:
   group: iso-build-${{ github.ref }}
@@ -36,7 +36,7 @@ jobs:
       HYPRFLUX_PACKAGE_CACHE: /var/cache/pacman/pkg
       HYPRFLUX_SIGNING_KEY: ${{ secrets.ISO_SIGNING_FINGERPRINT }}
       GNUPGHOME: /tmp/hyprflux-release-gnupg
-      HYPRFLUX_COMPRESSION: ${{ inputs.compression || 'xz' }}
+      HYPRFLUX_COMPRESSION: ${{ inputs.compression || 'zstd' }}
     steps:
       - name: Install dependencies
         run: |
@@ -65,8 +65,8 @@ jobs:
           [ $FAIL -eq 0 ] || exit 1
           grep -q 'systemctl reboot --force --force' airootfs/root/hyprflux-install.sh
           grep -q 'boot once=d' test-qemu.sh
-          grep -q -- '--removable' airootfs/root/hyprflux-install.sh
-          grep -Eq 'HYPRFLUX_REF="[0-9a-f]{40}"' airootfs/root/hyprflux-install.sh
+          grep -q -- '--removable' airootfs/root/lib/configure-target.sh
+          grep -Eq 'HYPRFLUX_REF="[0-9a-f]{40}"' image/build-root.sh
           echo "All installer scripts parse OK"
 
       - name: Cache offline desktop assets and Neovim plugins
@@ -168,7 +168,7 @@ jobs:
             - NVIDIA GPU auto-detection and driver installation
             - Both UEFI and Legacy BIOS boot support
             - Automatic or manual disk partitioning
-            - Fully offline installation with bundled packages and desktop assets
+            - Fully offline installation: a complete, prebuilt system is copied to the disk
             - PipeWire audio stack
             - Zsh with Oh My Zsh
             - 20+ pre-configured applications
@@ -183,7 +183,7 @@ jobs:
 
             - 64-bit x86 processor
             - 4GB+ RAM (8GB recommended)
-            - Full profile: 33 GiB+ disk, plus any swap
+            - 25 GiB+ disk, plus any swap
             - No internet connection required during installation
           files: |
             artifacts/**/*.iso

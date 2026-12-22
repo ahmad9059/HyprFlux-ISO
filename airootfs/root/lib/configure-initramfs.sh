@@ -12,4 +12,7 @@ EOF
 if [[ -f /usr/lib/initcpio/install/plymouth ]]; then
     sed -i 's/base systemd /base systemd plymouth /' /etc/mkinitcpio.conf.d/99-hyprflux.conf
 fi
-mkinitcpio -P
+# Copies the kernel to /boot, writes the presets and builds the image, exactly
+# like a kernel package installation does.
+cd /
+printf '%s\n' mkinitcpio usr/lib/modules/*/vmlinuz | /usr/share/libalpm/scripts/mkinitcpio install

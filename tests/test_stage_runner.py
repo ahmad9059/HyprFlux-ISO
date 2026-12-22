@@ -10,7 +10,7 @@ import unittest
 
 from test_installer import ROOT, bash
 
-RUNNER = ROOT / 'airootfs/root/lib/run-stage.py'
+RUNNER = ROOT / 'image/run-stage.py'
 
 
 class StageRunnerTests(unittest.TestCase):
@@ -77,13 +77,12 @@ time.sleep(100)
             self.assert_gone(int(pidfile.read_text()))
 
     def test_full_timeout_is_fatal_and_has_a_larger_finite_budget(self):
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        wrapper = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
         function = 'run_as_user() {' + wrapper.split('run_as_user() {', 1)[1].split('\n}', 1)[0] + '\n}'
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / '01-hypr-pkgs.sh'
             script.touch()
             result = bash(function + f'''
-                INSTALL_PROFILE=full
                 TARGET_USER=fixture TARGET_HOME={directory!r} ARCH_HYPR_DIR={directory!r}
                 FAILED_COMPONENTS=()
                 run_stage() {{ [[ $1 == 7200 ]] || exit 99; return 124; }}

@@ -66,15 +66,17 @@ def tokens(text):
 
 def collect(root):
     root = Path(root)
-    installer = (root / "airootfs/root/hyprflux-install.sh").read_text()
-    wrapper = (root / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+    builder = (root / "image/build-root.sh").read_text()
+    wrapper = (root / "image/hyprflux-chroot-wrapper.sh").read_text()
     live = (root / "packages.x86_64").read_text()
-    base_match = re.search(r"local base_pkgs=\((.*?)\n\s*\)", installer, re.S)
-    if base_match is None:
-        raise ValueError("Could not extract base_pkgs from installer")
-    base = tokens(base_match.group(1))
+    base = []
+    for name in ("BASE_PACKAGES", "nvidia_DRIVER", "nouveau_DRIVER", "amd_DRIVER", "intel_DRIVER"):
+        match = re.search(r"\n" + name + r"=\((.*?)\)\n", builder, re.S)
+        if match is None:
+            raise ValueError(f"Could not extract {name} from the image builder")
+        base += tokens(match.group(1))
     desktop_match = re.search(
-        r"pacman_retry -S --needed --noconfirm (hyprland.*?)\n\s*\|", wrapper, re.S)
+        r"pacman -S --needed --noconfirm (hyprland.*?)\n\s*\|", wrapper, re.S)
     if desktop_match is None:
         raise ValueError("Could not extract HyprFlux desktop package transaction")
     desktop = tokens(desktop_match.group(1).replace("\\\n", " "))

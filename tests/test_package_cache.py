@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def module(filename):
-    spec = importlib.util.spec_from_file_location(filename, ROOT / 'airootfs/root/lib' / filename)
+    spec = importlib.util.spec_from_file_location(filename, ROOT / filename)
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
     return result
@@ -22,7 +22,7 @@ class PackageCacheTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / 'source'
         self.source.mkdir()
-        self.cache = module('package-cache.py')
+        self.cache = module('image/package-cache.py')
         self.name = 'linux-1.0-1-x86_64.pkg.tar.zst'
         (self.source / self.name).write_bytes(b'fixture package')
         (self.source / (self.name + '.sig')).write_bytes(b'fixture signature')
@@ -41,57 +41,9 @@ class PackageCacheTests(unittest.TestCase):
         self.assertEqual(set(p.name for p in self.staged.iterdir()),
                          {self.name, self.name + '.sig', 'manifest.json'})
 
-    def test_seed_preserves_existing_downloads_and_source(self):
-        self.stage()
-        original = (self.staged / self.name).read_bytes()
-        self.cache.seed(self.staged, self.target, 0)
-        self.assertEqual((self.target / self.name).read_bytes(), original)
-        (self.target / self.name).write_bytes(b'existing download')
-        self.cache.seed(self.staged, self.target, 0)
-        self.assertEqual((self.target / self.name).read_bytes(), b'existing download')
-        self.assertEqual((self.staged / self.name).read_bytes(), original)
-
-    def test_corrupt_cache_rejected_before_copying(self):
-        self.stage()
-        (self.staged / self.name).write_bytes(b'corrupt')
-        with self.assertRaises(ValueError):
-            self.cache.seed(self.staged, self.target, 0)
-        self.assertFalse(self.target.exists())
-
-    def test_seeded_cache_directory_allows_download_user_access(self):
-        self.stage()
-        self.cache.seed(self.staged, self.target, 0)
-        self.assertEqual(self.target.stat().st_mode & 0o777, 0o755)
-
-    def test_manifest_path_traversal_rejected(self):
-        self.stage()
-        (self.staged / 'manifest.json').write_text(json.dumps(dict(files=[
-            dict(name='../escape.pkg.tar.zst', size=0, sha256='x')])))
-        with self.assertRaises(ValueError):
-            self.cache.seed(self.staged, self.target, 0)
-        self.assertFalse(self.target.exists())
-
-    def test_low_disk_reserve_skips_seed(self):
-        self.stage()
-        self.cache.seed(self.staged, self.target, 2**100)
-        self.assertEqual(list(self.target.iterdir()), [])
-
     def test_limit_and_no_signed_pairs_fail_explicitly(self):
         with self.assertRaises(ValueError):
             self.cache.stage(self.source, self.staged, 1)
-
-    def test_destination_symlink_is_never_overwritten(self):
-        self.stage()
-        self.target.mkdir()
-        sentinel = self.root / 'sentinel'
-        sentinel.write_bytes(b'keep')
-        (self.target / self.name).symlink_to(sentinel)
-        self.cache.seed(self.staged, self.target, 0)
-        self.assertEqual(sentinel.read_bytes(), b'keep')
-
-    def test_absent_cache_is_online_noop(self):
-        self.cache.seed(self.root / 'absent', self.target, 0)
-        self.assertFalse(self.target.exists())
 
     def test_curation_excludes_stale_versions_and_foreign_architectures(self):
         for name in ('linux-0.9-1-x86_64.pkg.tar.zst', 'linux-9.0-1-aarch64.pkg.tar.zst'):
@@ -110,30 +62,6 @@ class PackageCacheTests(unittest.TestCase):
         self.assertTrue((self.staged / self.name).exists())
         self.assertFalse((self.staged / name).exists())
 
-    def test_seed_reports_every_package_for_the_progress_bar(self):
-        import contextlib
-        import io
-        for name in ('aaa-1-1-any.pkg.tar.zst', 'aaa-1-1-any.pkg.tar.zst.sig'):
-            (self.source / name).write_bytes(b'x' * 16)
-        self.cache.stage(self.source, self.staged, 10**6, {'linux': '1.0-1', 'aaa': '1-1'})
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            self.cache.seed(self.staged, self.target, 0)
-        lines = [line for line in output.getvalue().splitlines() if line.startswith('copying ')]
-        self.assertEqual([line.split()[1] for line in lines], ['(0%)', '(50%)'])
-
-    def test_seed_metrics_report_bytes_and_do_not_claim_network_savings(self):
-        import json
-        self.stage()
-        report = self.root / 'metrics.json'
-        self.cache.seed(self.staged, self.target, 0, report)
-        result = json.loads(report.read_text())
-        self.assertEqual(result['copied_pairs'], 1)
-        self.assertEqual(result['copied_bytes'], 32)
-        self.assertNotIn('network_bytes_saved', result)
-        self.cache.seed(self.root / 'absent', self.target, 0, report)
-        self.assertEqual(json.loads(report.read_text())['copied_pairs'], 0)
-
     def test_prefetch_collects_live_base_desktop_and_full_candidates(self):
         spec = importlib.util.spec_from_file_location(
             'prefetch_packages', ROOT / 'scripts/prefetch-packages.py')
@@ -146,7 +74,7 @@ class PackageCacheTests(unittest.TestCase):
                          'waybar-git', 'wlogout', 'yay-bin', 'visual-studio-code-bin',
                          'libayatana-appindicator', 'libayatana-indicator',
                          'chaotic-keyring', 'chaotic-mirrorlist', 'awww',
-                         'gtk-engine-murrine', 'google-chrome'):
+                         'gtk-engine-murrine', 'google-chrome', 'nvidia-open', 'nvidia-utils', 'vulkan-radeon', 'vulkan-intel'):
             self.assertIn(expected, packages)
         self.assertEqual(len(packages), len(set(packages)))
         self.assertNotIn('--noconfirm', packages)
@@ -164,21 +92,11 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('chaotic-keyring chaotic-mirrorlist', build)
         self.assertIn('waybar-git wlogout awww google-chrome libayatana-appindicator libayatana-indicator', build)
         self.assertIn('git/AgentsTmux.git/objects', build)
-        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
-        self.assertIn('hyprflux-offline', installer)
-        self.assertIn('configure_live_offline_pacman', installer)
-        self.assertIn('write_target_offline_pacman_conf', installer)
-        self.assertIn('pacman.conf.hyprflux-online', installer)
-        self.assertIn('Restored online pacman repository configuration (including Chaotic-AUR)', installer)
-        self.assertIn("Include = /etc/pacman.d/chaotic-mirrorlist", installer)
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
-        self.assertIn('OFFLINE_CACHE=true', wrapper)
+        wrapper = (ROOT / 'image/hyprflux-chroot-wrapper.sh').read_text()
         self.assertIn('ISAUR="sudo pacman"', wrapper)
         self.assertIn('PATCH_NVIM_EOF', wrapper)
         self.assertNotIn('PATCH_TMUX_EOF', wrapper)
-        self.assertIn('Offline ISO package cache active', wrapper)
         self.assertIn('chaotic-keyring chaotic-mirrorlist', wrapper)
-        self.assertIn('--populate-from /opt/hyprflux/assets/chaotic-keyrings', wrapper)
         self.assertIn('"$ASSET_ROOT/nvim-data/lazy"', wrapper)
         self.assertIn('https://git::@github.com/dracula/tmux', wrapper)
         self.assertIn('https://git::@github.com/christoomey/vim-tmux-navigator', wrapper)
@@ -187,9 +105,6 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('export BROWSER="google-chrome-stable"', wrapper)
         self.assertIn('google-chrome-stable', wrapper)
         self.assertIn('google-chrome kvantum-qt5', wrapper)
-        offline = wrapper.split('configure_chaotic_aur() {\n    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then', 1)[1].split('\n    fi', 1)[0]
-        self.assertLess(offline.index('pacman_retry -Sy --noconfirm'),
-                        offline.index('chaotic-keyring chaotic-mirrorlist'))
         verifier = (ROOT / 'tests/guest-verify.sh').read_text()
         self.assertIn('HYPRFLUX_PACMAN_CONFIG_PASS', verifier)
         self.assertIn("grep -Eq '^\\[chaotic-aur\\]' /etc/pacman.conf", verifier)
@@ -233,7 +148,7 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('HYPRFLUX_PACKAGE_CACHE: /var/cache/pacman/pkg', workflow)
 
     def test_inventory_does_not_force_resolution_or_drm_card(self):
-        hardware = module('hardware-report.py')
+        hardware = module('airootfs/root/lib/hardware-report.py')
         sysroot = self.root / 'sys'
         device = sysroot / 'bus/pci/devices/0000:01:00.0'
         device.mkdir(parents=True)
@@ -247,9 +162,9 @@ class PackageCacheTests(unittest.TestCase):
         report = hardware.inventory(sysroot)
         self.assertEqual(report['connectors'][0]['modes'][0], '2560x1600')
         self.assertIn('No live kernel driver', report['warnings'][0])
-        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
-        self.assertIn('mode = "preferred"', wrapper)
-        self.assertIn('monitor=,preferred,auto,1', wrapper)
+        setup = (ROOT / 'airootfs/root/lib/configure-target.sh').read_text()
+        self.assertIn('mode = "preferred"', setup)
+        self.assertIn('monitor=,preferred,auto,1', setup)
 
 
 if __name__ == '__main__':
