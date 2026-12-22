@@ -284,9 +284,8 @@ TTYPath=/dev/ttyS0
 WantedBy=graphical.target
 EOF
 arch-chroot "$MOUNT_POINT" systemctl enable hyprflux-test-verify.service
-# Exercise production cleanup. Suppress only its confirmation keystroke; the
-# actual reboot is executed, with QEMU's -no-reboot stopping the test VM.
-read() { return 0; }
+# Exercise production cleanup. Do not suppress its final read: the host
+# observes the completion prompt and sends Enter, so a skipped screen fails.
 systemctl() {
     if [[ "$1" == reboot ]]; then echo HYPRFLUX_TEST_INSTALL_PASS; sleep 1; fi
     command systemctl "$@"

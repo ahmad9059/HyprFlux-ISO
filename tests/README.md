@@ -99,7 +99,11 @@ and wallpaper previews. Initramfs enforcement and GRUB regeneration run inside
 the centered progress screen, so their output stays aligned under the wordmark.
 The completion screen reports the elapsed installation time from after disk/config
 input through completion (`Total installation time: …`), also saved as
-`/var/log/hyprflux-installer/install-time.txt`. After a successful wrapper run the installer
+`/var/log/hyprflux-installer/install-time.txt`. It renders for at least one
+second, resets terminal modes/flushes buffered input, and requires a real Enter
+on `/dev/tty` before unmounting and rebooting; the QEMU install fixture waits
+for `Press Enter to reboot...` and sends confirmation only after a delay, failing
+if install success is emitted before that handshake. After a successful wrapper run the installer
 restores the original online `/etc/pacman.conf` (core/extra/multilib) and
 re-adds `[chaotic-aur]` using the installed mirrorlist, so future updates work
 online without compiling Waybar/wlogout from source.

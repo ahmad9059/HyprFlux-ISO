@@ -683,7 +683,17 @@ def apply(path, monitor):
         self.assertIn('>> "$initramfs_log" 2>&1 || initramfs_status=$?', installer)
         self.assertIn('Total installation time: ${elapsed_text}', installer)
         self.assertIn('install-time.txt', installer)
+        self.assertIn('termios.tcflush', installer)
+        self.assertIn('stty sane < /dev/tty', installer)
+        self.assertIn('sleep 1', installer)
+        self.assertIn('Could not read reboot confirmation from /dev/tty.', installer)
         self.assertIn('HYPRFLUX_INSTALL_TIME_REPORTED', verifier)
+        driver = (ROOT / 'tests/guest-install.sh').read_text()
+        runner = (ROOT / 'tests/qemu-smoke.py').read_text()
+        self.assertNotIn('read() { return 0; }', driver)
+        self.assertIn('Press Enter to reboot...', runner)
+        self.assertIn('reboot_confirmation_sent', runner)
+        self.assertIn('before reboot confirmation was sent', runner)
         self.check_bash('''
             source airootfs/root/lib/common.sh
             [[ $(format_duration 0) == 0s ]]

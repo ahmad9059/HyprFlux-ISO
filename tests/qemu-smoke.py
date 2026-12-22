@@ -328,7 +328,16 @@ def main():
             diagnosing = False
             firmware_stage = 0
             login_sent = False
+            reboot_prompt_at = None
+            reboot_confirmation_sent = False
             while time.monotonic() < deadline:
+                if (args.install and not args.boot and reboot_prompt_at is not None
+                        and not reboot_confirmation_sent
+                        and time.monotonic() - reboot_prompt_at >= 0.5):
+                    # Require the production completion screen to wait before
+                    # acknowledging its reboot prompt.
+                    send_serial(connection, b"\n")
+                    reboot_confirmation_sent = True
                 if shutil.disk_usage(base).free < 2 * 1024 ** 3:
                     raise RuntimeError("Host has less than 2 GiB free; stopping the VM before the host filesystem fills")
                 try:
@@ -343,6 +352,10 @@ def main():
                 log.flush()
                 buffer = (buffer + data)[-100000:]
                 plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", buffer)
+                if (args.install and not args.boot and reboot_prompt_at is None
+                        and not reboot_confirmation_sent
+                        and b"Press Enter to reboot..." in plain):
+                    reboot_prompt_at = time.monotonic()
                 if args.boot and args.password_login and not login_sent and marker_seen(plain, b"HYPRFLUX_TEST_GREETER_READY"):
                     # Public disposable test password only. No production
                     # credential or authentication bypass is used here.
@@ -404,6 +417,11 @@ def main():
                 if args.tui_preview:
                     marker = b"HYPRFLUX_TUI_PREVIEW_READY"
                 if marker_seen(plain, marker):
+                    if args.install and not args.boot and not reboot_confirmation_sent:
+                        raise RuntimeError(
+                            "Guest reported install success before reboot confirmation was sent; "
+                            "completion screen/prompt was skipped"
+                        )
                     if args.tui_preview:
                         request(qmp, "screendump", {"filename": str(state / "tui-preview.png"), "format": "png"})
                     if args.boot:

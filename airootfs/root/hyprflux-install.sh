@@ -1560,9 +1560,17 @@ step_cleanup_reboot() {
     tui_print "  - Install logs: /var/log/hyprflux-installer/install-logs"
     tui_print "  - If anything is missing, re-run the installer from the ISO"
     tui_print ""
+    # Let the completion screen render, and drop any buffered keystrokes left
+    # by earlier prompts so one stray newline cannot skip this screen.
+    sleep 1
+    stty sane < /dev/tty 2>/dev/null || true
+    python3 -c 'import os, termios; fd=os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY); termios.tcflush(fd, termios.TCIFLUSH); os.close(fd)' 2>/dev/null || true
     printf '%s%sPress Enter to reboot...%s' "$PAD" "${DIM}" "${RESET}"
     printf '%s' "${ANSI_SHOW_CURSOR}"
-    read -r < /dev/tty
+    if ! read -r _reboot_confirm < /dev/tty; then
+        printf '%s' "${ANSI_HIDE_CURSOR}"
+        die "Could not read reboot confirmation from /dev/tty."
+    fi
     printf '%s' "${ANSI_HIDE_CURSOR}"
 
     show_banner
