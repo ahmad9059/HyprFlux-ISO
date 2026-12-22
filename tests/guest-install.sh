@@ -80,9 +80,7 @@ fi
 # tui.sh installs its own EXIT trap; restore the test cleanup after sourcing it.
 trap test_exit EXIT
 trap 'echo "ERROR: installation command failed at line $LINENO"; exit 1' ERR
-show_banner() { :; }
-set_status() { echo "==> $*"; }
-tui_wait() { :; }
+tui_draw() { echo "==> ${TUI_TITLE}"; }
 start_progress() {
     INSTALL_LOG_DIR=/var/log/hyprflux-installer
     mkdir -p "$INSTALL_LOG_DIR"
@@ -92,28 +90,21 @@ start_progress() {
         tail --pid=$$ -n 0 -F "$PROGRESS_LOG" &
         _TEST_LOG_TAIL_PID=$!
     fi
-    printf '==> %s\n' "$*"
+    # Timestamps calibrate the percentages passed to the real start_progress.
+    printf '==> [%ss] %s (%s-%s%%)\n' "$((SECONDS - ${INSTALL_START_SECONDS:-$SECONDS}))" "$1" "$2" "${3:-$2}"
 }
 stop_progress() { :; }
 die() { echo "ERROR: $*"; tail -80 "$PROGRESS_LOG"; exit 1; }
 cancel_installation() { echo 'ERROR: automated installation cancelled'; exit 1; }
 tui_menu() {
-    if [[ "$1" == 'Choose an application profile:' ]]; then
-        if [[ "$test_profile" == desktop ]]; then
-            printf '%s\n' 'Desktop (recommended; smaller and faster)'
-        else
-            printf '%s\n' 'Full application bundle'
-        fi
-    else
-        echo "$disk (40G) QEMU test disk"
-    fi
+    case "$TUI_TITLE" in
+        "Where should HyprFlux be installed?") echo "$disk" ;;
+        Swap) if (( test_swap > 0 )); then echo "$test_swap GB"; else echo 'No swap'; fi ;;
+        *) echo "ERROR: unexpected menu: $TUI_TITLE" >&2; return "$TUI_CANCEL" ;;
+    esac
 }
-tui_input() { if [[ "$1" == 'Swap size'* ]]; then echo "$test_swap"; else echo yes; fi; }
-tui_yesno() { (( test_swap > 0 )); }
-tui_spinner() { shift; "$@"; }
-tui_success_box() { echo "$*"; }
-tui_warning_box() { echo "$*"; }
-tui_error() { echo "ERROR: $*"; }
+tui_busy() { echo "==> $1"; shift; "$@"; }
+tui_error() { echo "NOTICE: $*"; }
 
 copy_test_package_cache() {
     local source="$1" destination="$2" package copied=0
@@ -167,11 +158,15 @@ prepare_manual_layout_fixture() {
 }
 
 run_test_manual_layout() {
+    local real_tui_button
+    real_tui_button=$(declare -f tui_button)
     echo '==> Testing manual GPT layout validation (automated shell fixture, not human TUI acceptance).'
-    read() { :; }
+    tui_button() { :; }
     bash() { prepare_manual_layout_fixture; }
+    INSTALL_LAYOUT=manual
     step_disk_manual
-    unset -f read bash
+    unset -f bash
+    eval "$real_tui_button"
 }
 
 INSTALL_TIMEZONE=UTC
@@ -189,9 +184,8 @@ if grep -qw 'hyprflux.offline=1' /proc/cmdline; then
 else
     check_internet || die 'VM network unavailable'
 fi
-# The disposable VM uses the host RTC. Simulate only the user's acknowledgement;
-# run real bounded keyring preflight. Blocked-NTP interaction is a separate test.
-confirm_install_clock() { echo '==> Test fixture acknowledges host-supplied VM clock.'; }
+# This fixture answers the disk questions and then runs every production stage.
+# The real wizard is driven key by key with qemu-smoke.py --install --wizard.
 INSTALL_START_SECONDS=$SECONDS
 if [[ "${1:-}" == --resume ]]; then
     prepare_installation
@@ -218,7 +212,9 @@ else
     if [[ "${HYPRFLUX_TEST_MANUAL_LAYOUT:-0}" == 1 ]]; then
         run_test_manual_layout
     else
-        step_disk_auto
+        step_disk
+        step_swap || [[ $? == "$STEP_SKIP" ]]
+        partition_disk
     fi
     prepare_installation
     seed_test_package_cache
@@ -284,8 +280,8 @@ TTYPath=/dev/ttyS0
 WantedBy=graphical.target
 EOF
 arch-chroot "$MOUNT_POINT" systemctl enable hyprflux-test-verify.service
-# Exercise production cleanup. Do not suppress its final read: the host
-# observes the completion prompt and sends Enter, so a skipped screen fails.
+# Exercise production cleanup. Its final button is the real one: the host
+# observes the completion screen and sends Enter, so a skipped screen fails.
 systemctl() {
     if [[ "$1" == reboot ]]; then echo HYPRFLUX_TEST_INSTALL_PASS; sleep 1; fi
     command systemctl "$@"

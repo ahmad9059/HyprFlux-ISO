@@ -128,7 +128,7 @@ class PackageCacheTests(unittest.TestCase):
         prefetch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(prefetch)
         packages = prefetch.collect(ROOT)
-        for expected in ('base', 'linux', 'grub', 'gum', 'zsh', 'hyprland',
+        for expected in ('base', 'linux', 'grub', 'terminus-font', 'fzf', 'zsh', 'hyprland',
                          'sddm', 'firefox', 'ttf-jetbrains-mono-nerd', 'obs-studio',
                          'qt6-virtualkeyboard', 'cmake', 'scdoc', 'rust',
                          'waybar-git', 'wlogout', 'yay-bin', 'visual-studio-code-bin',

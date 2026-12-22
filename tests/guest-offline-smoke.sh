@@ -26,10 +26,7 @@ INSTALL_PROFILE=desktop
 # Only the manual shell/keypress are simulated. The capacity query is against
 # a real, deliberately too-small ext4 filesystem, never a host block device.
 if (
-    read() {
-        if [[ $# == 1 && $1 == -r ]]; then return 0; fi
-        builtin read "$@"
-    }
+    tui_button() { :; }
     bash() { :; }
     die() { printf 'CAPACITY_REJECTED: %s\n' "$*"; exit 42; }
     step_disk_manual

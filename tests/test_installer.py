@@ -159,9 +159,11 @@ class InstallerTests(unittest.TestCase):
         self.check_bash(run + '''
             set -euo pipefail
             prepare_manual_layout_fixture() { echo FIXTURE; }
-            step_disk_manual() { read; bash; echo VALIDATED; }
+            tui_button() { exit 9; }
+            step_disk_manual() { tui_button Shell; bash; echo VALIDATED; }
             run_test_manual_layout
-            if declare -F read >/dev/null || declare -F bash >/dev/null; then exit 1; fi
+            if declare -F bash >/dev/null; then exit 1; fi
+            [[ $(declare -f tui_button) == *'exit 9'* ]]
         ''')
 
     def test_package_seed_copies_only_archives_without_overwriting_local_cache(self):
@@ -495,19 +497,14 @@ class InstallerTests(unittest.TestCase):
                 MOUNT_POINT={temp!r}
                 start_progress() {{ PROGRESS_LOG="$MOUNT_POINT/progress.log"; }}
                 stop_progress() {{ :; }}
-                show_banner() {{ :; }}
-                set_status() {{ :; }}
-                tui_print() {{ :; }}
-                tui_yesno() {{ return 1; }}
-                tui_menu() {{ echo '/dev/fake (40G) Test'; }}
-                tui_input() {{ echo yes; }}
+                INSTALL_DISK=/dev/fake
                 die() {{ exit 42; }}
                 disk_is_installable() {{ return 0; }}
                 blockdev() {{ echo 42949672960; }}
                 lsblk() {{ echo '/dev/fake 40G Test'; }}
                 sgdisk() {{ echo sgdisk >> "$MOUNT_POINT/calls"; return 17; }}
                 wipefs() {{ echo UNSAFE >> "$MOUNT_POINT/calls"; }}
-                step_disk_auto
+                partition_disk
             ''')
             self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
             self.assertEqual((Path(temp) / "calls").read_text(), "sgdisk\n")
@@ -675,23 +672,21 @@ def apply(path, monitor):
         common = (ROOT / 'airootfs/root/lib/common.sh').read_text()
         verifier = (ROOT / 'tests/guest-verify.sh').read_text()
         self.assertIn('format_duration()', common)
-        self.assertLess(installer.index('step_disk'), installer.index('INSTALL_START_SECONDS=$SECONDS'))
+        self.assertLess(installer.index('run_wizard  '), installer.index('INSTALL_START_SECONDS=$SECONDS'))
         self.assertLess(installer.index('INSTALL_START_SECONDS=$SECONDS'),
-                        installer.index('prepare_installation   #'))
-        self.assertIn('start_progress "Enforcing bootable initramfs..."', installer)
+                        installer.index('    partition_disk\n'))
+        self.assertIn('start_progress "Building boot image" 92 97', installer)
         self.assertIn('arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh &&', installer)
         self.assertIn('>> "$initramfs_log" 2>&1 || initramfs_status=$?', installer)
-        self.assertIn('Total installation time: ${elapsed_text}', installer)
+        self.assertIn('Installed in ${elapsed_text}.', installer)
         self.assertIn('install-time.txt', installer)
-        self.assertIn('termios.tcflush', installer)
         self.assertIn('stty sane < /dev/tty', installer)
-        self.assertIn('sleep 1', installer)
-        self.assertIn('Could not read reboot confirmation from /dev/tty.', installer)
+        self.assertIn('tui_button "Reboot" || die', installer)
         self.assertIn('HYPRFLUX_INSTALL_TIME_REPORTED', verifier)
         driver = (ROOT / 'tests/guest-install.sh').read_text()
         runner = (ROOT / 'tests/qemu-smoke.py').read_text()
-        self.assertNotIn('read() { return 0; }', driver)
-        self.assertIn('Press Enter to reboot...', runner)
+        self.assertNotIn('read() {', driver)
+        self.assertIn('enter reboot', runner)
         self.assertIn('reboot_confirmation_sent', runner)
         self.assertIn('before reboot confirmation was sent', runner)
         self.check_bash('''

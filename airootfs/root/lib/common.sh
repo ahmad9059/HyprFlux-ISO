@@ -31,36 +31,25 @@ MOUNT_POINT="/mnt/archinstall"
 # Error Handling
 # ============================================================================
 
-# Fatal error -- log, clean up, reset terminal, drop to shell for debugging
+# Fatal error -- show the reason and the end of the failing log, then open a
+# shell for debugging.
 die() {
-    # Stop any running progress display FIRST (before logging)
-    if [[ -n "${_PROGRESS_PID:-}" ]]; then
-        kill "$_PROGRESS_PID" 2>/dev/null || true
-        wait "$_PROGRESS_PID" 2>/dev/null || true
-        _PROGRESS_PID=""
-    fi
-    local failure_log="${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}"
-    stop_progress 2>/dev/null || true
-    PROGRESS_LOG=""
-    _PROGRESS_STATUS=""
-
-    # Reset terminal: show cursor, clear attributes
-    printf '%s' "${ANSI_SHOW_CURSOR:-$'\033[?25h'}"
-    tput sgr0 2>/dev/null || true
-
-    # Clear screen and show banner if available
-    if [[ -n "${_BANNER_CACHE:-}" ]]; then
-        printf '%s' "${ANSI_CLEAR_SCREEN:-$'\033[H\033[2J'}"
-        printf '%s' "$_BANNER_CACHE"
-    fi
-
-    printf '\n'
+    local failed_log="${PROGRESS_LOG:-${LAST_STAGE_LOG:-}}" line
+    local -a details=("$@")
     log_error "$@"
-    printf '\n'
-    log_error "Installation failed. Dropping to shell for debugging."
-    log_error "To re-run: bash ~/hyprflux-install.sh"
-    log_error "Logs: ${failure_log} (copy these before rebooting the live ISO)"
-    printf '\n'
+    stop_progress 2>/dev/null || true
+    if [[ -s "$failed_log" && "$*" != *"Full log"* ]]; then
+        details+=("")
+        while IFS= read -r line; do details+=("$line"); done \
+            < <(tail -n 8 "$failed_log" | sed -E 's/\x1b[[(][0-9;?]*[A-Za-z]//g' | tr -d '\000-\010\013-\037\177')
+    fi
+    INSTALL_PASSWORD=""
+    TUI_STEP=""
+    tui_screen "${RED}Installation failed" "${details[@]}" "" \
+        "Logs   ${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}" \
+        "Retry  bash ~/hyprflux-install.sh"
+    tui_draw
+    printf '\n%s' "${ANSI_SHOW_CURSOR}"
 
     # Drop to a subshell (not exec) so EXIT traps can still fire
     bash || true
@@ -146,8 +135,10 @@ offline_package_cache_available() {
 
 cancel_installation() {
     INSTALL_PASSWORD=""
-    show_banner
     log_warn "Installation cancelled."
+    TUI_STEP=""
+    tui_screen "Installation cancelled" "Start again: bash ~/hyprflux-install.sh"
+    tui_draw
     exit 0
 }
 

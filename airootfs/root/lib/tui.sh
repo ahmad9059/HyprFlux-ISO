@@ -1,17 +1,24 @@
 #!/bin/bash
 # ============================================================================
-# lib/tui.sh -- HyprFlux TUI Framework (Omarchy-style centered layout)
+# lib/tui.sh -- HyprFlux installer UI
 # ============================================================================
-# Every screen: clear -> draw banner -> show content below it.
-# All text and gum prompts are indented by $PAD (spaces) to align with
-# the banner's left edge.
+# One screen = logo, title, optional note, one widget, one hint line. Everything
+# is aligned to the logo's left edge and never wider than the logo.
 #
-# Cursor is HIDDEN by default. Only shown when gum prompts need input.
-# This prevents the blinking cursor at column 0 on status screens.
+#   tui_screen "Title" ["note" ...]     describe the next screen (draws nothing)
+#   tui_menu DEFAULT ITEM...            vertical list, prints the chosen item
+#   tui_search DEFAULT < items          the same list with type-to-filter
+#   tui_input [DEFAULT] [INITIAL]       text field, prints the value
+#   tui_password                        masked text field, prints the value
+#   tui_confirm YES NO [yes|no]         two buttons and the preselected one
+#   tui_button LABEL
+#   tui_error "message"                 shown in red on the next screen
+#   start_progress "Status" FROM TO     progress bar and log tail (percentages)
 #
-# Long operations (pacstrap, git clone): output goes to a log file.
-# A monitor updates only the status/log region. The cyan header stays static
-# except on resize. Presentation reference: Omarchy classic installer, commit
+# Every widget returns 0 when submitted, TUI_BACK on Esc and TUI_CANCEL on
+# Ctrl+C or a lost terminal. tui_confirm also returns 1 for its NO button.
+#
+# The layout follows Omarchy's classic installer, commit
 # b45e8464ef4cc094d6edec46faa2a3632a462dd4; MIT attribution is installed at
 # /usr/share/licenses/hyprflux-iso/omarchy-ui-MIT.txt.
 # ============================================================================
@@ -19,110 +26,157 @@
 [[ -n "${_TUI_SH_LOADED:-}" ]] && return 0
 _TUI_SH_LOADED=1
 
-# ============================================================================
-# ANSI
-# ============================================================================
-readonly ANSI_CLEAR_SCREEN=$'\033[H\033[2J'
+readonly TUI_BACK=2
+readonly TUI_CANCEL=130
+readonly LOGO_DISPLAY_WIDTH=66
 readonly ANSI_HIDE_CURSOR=$'\033[?25l'
 readonly ANSI_SHOW_CURSOR=$'\033[?25h'
 
 # ============================================================================
-# Colors
+# Colours
 # ============================================================================
-readonly BOLD=$'\033[1m'
-readonly RESET=$'\033[0m'
-readonly LOGO_COLOR=$'\033[1;36m'
-readonly SEPARATOR_COLOR=$'\033[1;31m'
-readonly WELCOME_COLOR=$'\033[0;32m'
-readonly STATUS_COLOR=$'\033[1;33m'
-readonly GREEN=$'\033[0;32m'
-readonly YELLOW=$'\033[0;33m'
-readonly RED=$'\033[1;31m'
-readonly CYAN=$'\033[0;36m'
-readonly DIM=$'\033[2m'
-readonly GRAY=$'\033[90m'
-readonly WHITE=$'\033[1;37m'
-readonly -a TUI_SPINNER_FRAMES=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
-
-_spinner_frames() {
+# Cyan (#55FFFF) is only for the logo, the ">" prompt and the progress bar. The
+# text, selection and cursor are #A9B1D6 on #11111B. Hints and logs are the text
+# colour at two thirds strength (#777C98). Red is only for errors.
+# The Linux console only has 16 colours, so there the palette itself is
+# redefined. Terminal emulators get the same values as 24-bit colours.
+_tui_colors() {
   local terminal
   terminal=$(tty 2>/dev/null) || terminal=""
   case "$terminal" in
-    # Linux's default console font does not contain Gum's Braille dot glyphs.
-    /dev/tty[0-9]*|/dev/console) printf '%s\n' '|' '/' '-' '\' ;;
-    *) printf '%s\n' "${TUI_SPINNER_FRAMES[@]}" ;;
+    /dev/tty[0-9]*|/dev/console) TUI_PROFILE=console ;;
+    *) case "${TERM:-}" in
+         *color*|*direct*|foot*|alacritty*|xterm-kitty) TUI_PROFILE=truecolor ;;
+         *) TUI_PROFILE=basic ;;
+       esac ;;
   esac
+
+  if [[ "$TUI_PROFILE" == truecolor ]]; then
+    RESET=$'\033[0;38;2;169;177;214;48;2;17;17;27m'
+    ACCENT=$'\033[1;38;2;85;255;255m'
+    DIM=$'\033[38;2;119;124;152m'
+    RED=$'\033[1;38;2;247;118;142m'
+    SELECTED=$'\033[0;38;2;17;17;27;48;2;169;177;214m'
+  else
+    RESET=$'\033[0m'
+    ACCENT=$'\033[1;36m'
+    DIM=$'\033[90m'
+    RED=$'\033[1;31m'
+    SELECTED=$'\033[0;30;47m'
+  fi
+  ANSI_CLEAR_SCREEN="${RESET}"$'\033[H\033[2J'
+}
+
+_tui_palette() {
+  [[ "$TUI_PROFILE" == console ]] || return 0
+  local index=0 color
+  for color in 11111B F7768E 9ECE6A E0AF68 7AA2F7 BB9AF7 55FFFF A9B1D6 \
+               777C98 F7768E 9ECE6A E0AF68 7AA2F7 BB9AF7 55FFFF C0CAF5; do
+    printf '\033]P%X%s' "$index" "$color"
+    index=$((index + 1))
+  done
 }
 
 # ============================================================================
-# Layout
+# Screen size
 # ============================================================================
-TERM_WIDTH=0
-TERM_HEIGHT=0
-PADDING_LEFT=0
-PAD=""
-BANNER_HEIGHT=8
-TUI_CONTENT_ROWS=0
-_BANNER_SIZE=""
+# The console draws fixed-size glyphs, so an unscaled UI is tiny on 4K and huge
+# on small panels. Pick the largest font that keeps at least 112x34 cells: the
+# logo then covers roughly half the width on every resolution.
+# Prints "<font height> <scale>".
+_tui_font_for() {
+  local width=$1 height=$2 cell
+  for cell in '32 64 32 2' '28 56 28 2' '24 48 24 2' '22 44 22 2' '20 40 20 2' \
+              '16 32 32 1' '14 28 28 1' '12 24 24 1' '11 22 22 1' '10 20 20 1' '10 18 18 1'; do
+    # shellcheck disable=SC2086
+    set -- $cell
+    if (( width / $1 >= 112 && height / $2 >= 34 )); then
+      printf '%s %s' "$3" "$4"
+      return 0
+    fi
+  done
+  printf '16 1'
+}
 
-# The banner is exactly 66 display-columns wide.
-readonly LOGO_DISPLAY_WIDTH=66
+# Load the font for a console of "ROWS COLUMNS" cells. Cells times the current
+# font size are the pixels of the screen really in use, which is also right with
+# two graphics cards or a rotated panel.
+_tui_fit_font() {
+  local rows=${1%% *} columns=${1##* } width="" height="" font scale
+  local -a double=()
+  # Prints WIDTHxHEIGHTxCOUNT although its help says rows first. Glyphs are never
+  # wider than tall, so either order is understood.
+  IFS=x read -r width height _ < <(showconsolefont -i 2>/dev/null </dev/tty) || true
+  [[ "$rows $columns $height $width" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]] || return 0
+  if (( width > height )); then font=$width width=$height height=$font; fi
+  read -r font scale <<< "$(_tui_font_for "$((columns * width))" "$((rows * height))")"
+  (( scale == 2 )) && double=(-d)
+  # ter-i is the CP437 set: the logo needs its double-line box glyphs. A kernel
+  # without very large font support still gets the biggest regular size.
+  setfont "${double[@]}" "ter-i${font}n" 2>/dev/null \
+    || setfont ter-i32n 2>/dev/null || true
+}
+
+TERM_WIDTH=80
+TERM_HEIGHT=24
+TUI_WIDTH=$LOGO_DISPLAY_WIDTH
+PAD=""
+_TUI_TOP=0
+_TUI_FITTED=""
+
+_tui_size() { stty size 2>/dev/null </dev/tty || true; }
 
 _compute_layout() {
   local size
-  size=$(stty size 2>/dev/null </dev/tty) || size="24 80"
+  size=$(_tui_size)
+  # Fit again whenever the console changed, for example because the graphics
+  # driver took over from the firmware while a question was on screen.
+  if [[ "$TUI_PROFILE" == console && "$size" != "$_TUI_FITTED" ]]; then
+    _tui_fit_font "$size"
+    size=$(_tui_size)
+    _TUI_FITTED="$size"
+  fi
   TERM_HEIGHT=${size%% *}
   TERM_WIDTH=${size##* }
-  [[ "$TERM_WIDTH" =~ ^[0-9]+$ ]] && (( TERM_WIDTH > 0 )) || TERM_WIDTH=80
-  [[ "$TERM_HEIGHT" =~ ^[0-9]+$ ]] && (( TERM_HEIGHT > 0 )) || TERM_HEIGHT=24
-
-  PADDING_LEFT=$(( (TERM_WIDTH - LOGO_DISPLAY_WIDTH) / 2 ))
-  (( PADDING_LEFT < 0 )) && PADDING_LEFT=0
-  PAD=$(printf "%*s" "$PADDING_LEFT" "")
-}
-
-_available_height() {
-  local height=$(( TERM_HEIGHT - BANNER_HEIGHT - TUI_CONTENT_ROWS - 3 ))
-  (( height > $1 )) && height=$1
-  (( height < 1 )) && height=1
-  printf '%s' "$height"
+  [[ "$TERM_WIDTH" =~ ^[1-9][0-9]*$ ]] || TERM_WIDTH=80
+  [[ "$TERM_HEIGHT" =~ ^[1-9][0-9]*$ ]] || TERM_HEIGHT=24
+  TUI_WIDTH=$LOGO_DISPLAY_WIDTH
+  (( TUI_WIDTH > TERM_WIDTH - 2 )) && TUI_WIDTH=$((TERM_WIDTH - 2))
+  (( TUI_WIDTH < 1 )) && TUI_WIDTH=1
+  printf -v PAD '%*s' "$(( (TERM_WIDTH - TUI_WIDTH) / 2 ))" ""
+  # Keep the same optical top margin as the screen gets taller.
+  _TUI_TOP=$(( (TERM_HEIGHT - 28) / 4 ))
+  (( _TUI_TOP < 0 )) && _TUI_TOP=0
+  return 0
 }
 
 # ============================================================================
-# Terminal Size Check
+# Painting
 # ============================================================================
-check_terminal_size() {
-  _compute_layout
-  if (( TERM_WIDTH < 80 || TERM_HEIGHT < 24 )); then
-    printf '%s%sWARNING: Terminal is %sx%s. Recommended: 80x24%s\n' "$PAD" "${YELLOW}" "${TERM_WIDTH}" "${TERM_HEIGHT}" "${RESET}" >&2
-    sleep 2
-  fi
+# Rows are addressed absolutely and collected in _BUF, so a frame reaches the
+# terminal in one write and never scrolls it.
+_BUF=""
+_ROW=1
+TUI_TITLE=""
+TUI_STEP=""
+TUI_ESC_LABEL="back"
+_TUI_NOTES=()
+_TUI_NOTICE=""
+_TUI_NEXT_NOTICE=""
+_TUI_PROGRESS_SIZE=""
+
+_put() {
+  (( _ROW <= TERM_HEIGHT )) && _BUF+="${RESET}"$'\033['"${_ROW};1H${PAD}$1${RESET}"$'\033[K'
+  _ROW=$((_ROW + 1))
 }
 
-# ============================================================================
-# Banner Lines (pre-built for fast redraw)
-# ============================================================================
-_BANNER_CACHE=""
-
-_build_banner_cache() {
-  _compute_layout
-  local buf=""
-  buf+=$'\n'
-
-  if (( TERM_WIDTH < LOGO_DISPLAY_WIDTH || TERM_HEIGHT < 20 )); then
-    BANNER_HEIGHT=3
-    buf+="${PAD}${LOGO_COLOR}HyprFlux${RESET}"$'\n\n'
-    _BANNER_CACHE="$buf"
-    _BANNER_SIZE="$TERM_HEIGHT $TERM_WIDTH"
-    return 0
-  fi
-  BANNER_HEIGHT=8
-
-  # Logo
-  buf+="${LOGO_COLOR}"
-  while IFS= read -r line; do
-    buf+="${PAD}${line}"$'\n'
-  done <<'LOGO'
+_logo() {
+  _ROW=$((_TUI_TOP + 2))
+  if (( TERM_WIDTH < LOGO_DISPLAY_WIDTH + 2 || TERM_HEIGHT < 20 )); then
+    _put "${ACCENT}HyprFlux"
+  else
+    local line
+    while IFS= read -r line; do _put "${ACCENT}${line}"; done <<'LOGO'
 ██╗  ██╗██╗   ██╗██████╗ ██████╗ ███████╗██╗     ██╗   ██╗██╗  ██╗
 ██║  ██║╚██╗ ██╔╝██╔══██╗██╔══██╗██╔════╝██║     ██║   ██║╚██╗██╔╝
 ███████║ ╚████╔╝ ██████╔╝██████╔╝█████╗  ██║     ██║   ██║ ╚███╔╝ 
@@ -130,562 +184,561 @@ _build_banner_cache() {
 ██║  ██║   ██║   ██║     ██║  ██║██║     ███████╗╚██████╔╝██╔╝ ██╗
 ╚═╝  ╚═╝   ╚═╝   ╚═╝     ╚═╝  ╚═╝╚═╝     ╚══════╝ ╚═════╝ ╚═╝  ╚═╝
 LOGO
-  buf+="${RESET}"
-
-  buf+=$'\n'
-
-  _BANNER_CACHE="$buf"
-  _BANNER_SIZE="$TERM_HEIGHT $TERM_WIDTH"
+  fi
+  _put ""
 }
 
-# ============================================================================
-# Show Banner (clear + centered HyprFlux cyan wordmark)
-# Cursor is HIDDEN after this call. Interactive prompts re-show it.
-# ============================================================================
-show_banner() {
+# LEFT in COLOR plus a dim right-aligned value, cut to fit on one row.
+_put_pair() {
+  local left="$1" right="$2" color="${3:-}" room gap
+  room=$((TUI_WIDTH - ${#right} - 1))
+  (( room < 0 )) && room=0
+  left=${left:0:room}
+  printf -v gap '%*s' "$((room - ${#left} + 1))" ""
+  _put "${color}${left}${gap}${DIM}${right}"
+}
+
+_put_hint() { _put_pair "$1" "${2:-}" "$DIM"; }
+
+_put_wrapped() {
+  local color="$1" line
+  while IFS= read -r line; do _put "${color}${line}"; done \
+    < <(printf '%s\n' "$2" | fold -s -w "$TUI_WIDTH")
+}
+
+_paint_base() {
+  local note
+  _TUI_PROGRESS_SIZE=""
   _compute_layout
-  if [[ -z "$_BANNER_CACHE" || "$_BANNER_SIZE" != "$TERM_HEIGHT $TERM_WIDTH" ]]; then
-    _build_banner_cache
+  _BUF="${ANSI_HIDE_CURSOR}${ANSI_CLEAR_SCREEN}"
+  _logo
+  _put_pair "$TUI_TITLE" "$TUI_STEP"
+  for note in "${_TUI_NOTES[@]}"; do _put_wrapped "$DIM" "$note"; done
+  [[ -z "$_TUI_NOTICE" ]] || _put_wrapped "$RED" "$_TUI_NOTICE"
+  _put ""
+}
+
+_flush() { printf '%s' "$_BUF"; _BUF=""; }
+
+tui_screen() {
+  TUI_TITLE="$1"; shift
+  _TUI_NOTES=("$@")
+  _TUI_NOTICE="$_TUI_NEXT_NOTICE"
+  _TUI_NEXT_NOTICE=""
+  _TUI_PROGRESS_SIZE=""
+}
+
+tui_error() { _TUI_NEXT_NOTICE="$1"; }
+
+# Draw the current screen without a widget and leave the cursor below it.
+tui_draw() {
+  _paint_base
+  _flush
+}
+
+# Show a message while a short command runs.
+tui_busy() {
+  tui_screen "$1"; shift
+  tui_draw
+  "$@" &>/dev/null
+}
+
+# ============================================================================
+# Logging -- never painted over the UI; the progress view tails the stage log.
+# ============================================================================
+_log() {
+  local file="${PROGRESS_LOG:-${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}/installer.log}"
+  { mkdir -p "${file%/*}" && printf '%s\n' "$*" >> "$file"; } 2>/dev/null || true
+}
+log_step() { _log "==> $*"; }
+log_ok()   { _log "[OK] $*"; }
+log_warn() { _log "[WARN] $*"; }
+log_error(){ _log "[ERROR] $*"; }
+log_cmd()  { _log "    $*"; }
+log_info() { _log "$*"; }
+
+# ============================================================================
+# Keyboard
+# ============================================================================
+_TUI_FD=""
+_TUI_STTY=""
+KEY=""
+CHAR=""
+
+# Raw mode for one widget. Keys typed before it appeared are dropped, so a held
+# or repeated Enter can never answer a question the user has not seen.
+_tui_open() {
+  { exec {_TUI_FD}<>/dev/tty; } 2>/dev/null || return 1
+  _TUI_STTY=$(stty -g <&"$_TUI_FD" 2>/dev/null) || _TUI_STTY=""
+  # bash's read turns isig back on, so unmap the signal keys instead: Ctrl+C has
+  # to arrive as a key for the caller to clean up.
+  stty -echo -icanon min 1 time 0 intr undef quit undef susp undef \
+    <&"$_TUI_FD" 2>/dev/null || true
+  local _discard
+  while IFS= read -r -d '' -n1 -t 0.02 _discard <&"$_TUI_FD"; do :; done
+  return 0
+}
+
+_tui_close() {
+  [[ -n "$_TUI_FD" ]] || return 0
+  if [[ -n "$_TUI_STTY" ]]; then stty "$_TUI_STTY" <&"$_TUI_FD" 2>/dev/null || true; fi
+  exec {_TUI_FD}>&-
+  _TUI_FD=""
+}
+
+_tui_key() {
+  local char="" sequence="" status=0
+  KEY="" CHAR=""
+  IFS= read -r -d '' -n1 -t 1 char <&"$_TUI_FD" || status=$?
+  # A key that arrives together with the timeout still counts.
+  if (( status != 0 )) && [[ -z "$char" ]]; then
+    if (( status > 128 )); then KEY=idle; else KEY=cancel; fi
+    return 0
   fi
-  printf '%s' "${ANSI_HIDE_CURSOR}"
-  printf '%s' "${ANSI_CLEAR_SCREEN}"
-  printf '%s' "$_BANNER_CACHE"
-  TUI_CONTENT_ROWS=0
+  case "$char" in
+    $'\n'|$'\r') KEY=enter ;;
+    $'\t') KEY=tab ;;
+    $'\177'|$'\b') KEY=backspace ;;
+    $'\003') KEY=cancel ;;
+    $'\001') KEY=home ;;
+    $'\005') KEY=end ;;
+    $'\025') KEY=clear ;;
+    $'\033')
+      KEY=escape
+      IFS= read -r -d '' -n1 -t 0.1 char <&"$_TUI_FD" || return 0
+      KEY=ignore
+      [[ "$char" == '[' || "$char" == O ]] || return 0
+      while IFS= read -r -d '' -n1 -t 0.1 char <&"$_TUI_FD"; do
+        sequence+="$char"
+        [[ "$char" == [A-Za-z~] ]] && break
+      done
+      case "$sequence" in
+        A) KEY=up ;; B) KEY=down ;; C) KEY=right ;; D) KEY=left ;;
+        H|1~|7~) KEY=home ;; F|4~|8~) KEY=end ;;
+        3~) KEY=delete ;; 5~) KEY=pageup ;; 6~) KEY=pagedown ;; Z) KEY=backtab ;;
+      esac ;;
+    [[:cntrl:]]|'') KEY=ignore ;;
+    *) KEY=char CHAR="$char" ;;
+  esac
 }
 
-# ============================================================================
-# Status Line (below banner, centered)
-# ============================================================================
-set_status() {
-  printf '%s%s%s%s\n\n' "$PAD" "${STATUS_COLOR}" "$1" "${RESET}"
-  TUI_CONTENT_ROWS=$((TUI_CONTENT_ROWS + 2))
+# True when the console changed size since the last paint.
+_tui_resized() {
+  local size
+  size=$(stty size <&"$_TUI_FD" 2>/dev/null) || return 1
+  [[ "$size" != "0 0" && "$size" != "$TERM_HEIGHT $TERM_WIDTH" ]]
 }
 
-# ============================================================================
-# Centered Text
-# ============================================================================
-tui_print() {
-  printf '%s%s\n' "$PAD" "$*"
-  local text="$*"
-  local width=$((TERM_WIDTH - PADDING_LEFT))
-  (( width < 1 )) && width=1
-  TUI_CONTENT_ROWS=$((TUI_CONTENT_ROWS + (${#text} + width - 1) / width))
-  [[ -n "$*" ]] || TUI_CONTENT_ROWS=$((TUI_CONTENT_ROWS + 1))
-}
-
-tui_print_bold() {
-  printf '%s%s%s%s\n' "$PAD" "${WHITE}" "$*" "${RESET}"
-  TUI_CONTENT_ROWS=$((TUI_CONTENT_ROWS + 1))
-}
-
-# ============================================================================
-# Logging (centered with $PAD) -- for non-progress screens
-# ============================================================================
-log_step() { printf '%s%s==>%s %s\n' "$PAD" "${CYAN}" "${RESET}" "$*"; }
-log_ok()   { printf '%s%s[OK]%s %s\n' "$PAD" "${GREEN}" "${RESET}" "$*"; }
-log_warn() { printf '%s%s[WARN]%s %s\n' "$PAD" "${YELLOW}" "${RESET}" "$*"; }
-log_error(){ printf '%s%s[ERROR]%s %s\n' "$PAD" "${RED}" "${RESET}" "$*"; }
-log_cmd()  { printf '%s%s  → %s%s\n' "$PAD" "${GRAY}" "$*" "${RESET}"; }
-log_info() { printf '%s%s%s%s\n' "$PAD" "${DIM}" "$*" "${RESET}"; }
-
-# ============================================================================
-# Inline Spinner -- for short blocking operations
-#
-# Usage: tui_spinner "Checking network..." command [args...]
-#
-# Shows:  <PAD> ⠹ Checking network...  (animated)
-# Then:   <PAD> [OK] Checking network...  or  <PAD> [FAIL] ...
-#
-# The spinner runs in the foreground using a background command.
-# Cursor stays hidden throughout.
-# ============================================================================
-tui_spinner() {
-  local msg="$1"; shift
-
-  # ASCII spinner -- avoids UTF-8 issues in early console
-  local -a spin=()
-  mapfile -t spin < <(_spinner_frames)
-  local spin_idx=0
-
-  # Run command in background
-  "$@" &>/dev/null &
-  local cmd_pid=$!
-
-  # Animate spinner while command runs
-  while kill -0 "$cmd_pid" 2>/dev/null; do
-    local frame="${spin[$spin_idx]}"
-    spin_idx=$(( (spin_idx + 1) % ${#spin[@]} ))
-    printf '\r%s%s%s %s%s' "$PAD" "${STATUS_COLOR}" "$frame" "$msg" "${RESET}"
-    sleep 0.1
+# _tui_run DRAW HANDLE: DRAW appends rows at _ROW. HANDLE acts on KEY and
+# returns 0 to keep going, 10 to submit, or a final status.
+_tui_run() {
+  local draw="$1" handle="$2" first status
+  _tui_open || return "$TUI_CANCEL"
+  _paint_base
+  first=$_ROW
+  while true; do
+    _ROW=$first
+    "$draw"
+    _BUF+=$'\033[J'
+    _flush >&"$_TUI_FD"
+    while _tui_key; [[ "$KEY" == idle || "$KEY" == ignore ]]; do
+      if [[ "$KEY" == idle ]] && _tui_resized; then break; fi
+    done
+    status=0
+    case "$KEY" in
+      idle) ;;
+      cancel) status=$TUI_CANCEL ;;
+      escape) status=$TUI_BACK ;;
+      *) "$handle" || status=$? ;;
+    esac
+    if (( status == 0 )); then
+      # Also checked after a key: someone may keep typing during the change.
+      if _tui_resized; then _paint_base; first=$_ROW; fi
+      continue
+    fi
+    _tui_close
+    (( status == 10 )) && return 0
+    return "$status"
   done
+}
 
-  # Get exit code
-  local rc=0
-  wait "$cmd_pid" || rc=$?
+# ============================================================================
+# Lists
+# ============================================================================
+# An empty item is a gap that the selection skips.
+_list_all=() _list=() _list_query="" _list_at=0 _list_top=0 _list_rows=1 _list_filter=no
 
-  # Clear spinner line and show result
-  printf '\r%s\r' "$(printf '%*s' "$TERM_WIDTH" "")"
-  if [[ $rc -eq 0 ]]; then
-    log_ok "$msg"
+_list_find() {
+  local index
+  _list_at=0 _list_top=0
+  for index in "${!_list[@]}"; do
+    if [[ -n "$1" && "${_list[$index]}" == "$1" ]]; then _list_at=$index; return 0; fi
+  done
+}
+
+_list_apply_filter() {
+  local query="${_list_query,,}" item
+  query=${query// /_}
+  _list=()
+  for item in "${_list_all[@]}"; do
+    [[ "${item,,}" == *"$query"* ]] && _list+=("$item")
+  done
+  _list_at=0 _list_top=0
+}
+
+_list_move() {
+  local next=$((_list_at + $1)) last=$((${#_list[@]} - 1))
+  (( last >= 0 )) || return 0
+  if (( $1 == 1 || $1 == -1 )); then
+    # Single steps wrap around, larger ones stop at the ends.
+    (( next > last )) && next=0
+    (( next < 0 )) && next=$last
+  fi
+  (( next > last )) && next=$last
+  (( next < 0 )) && next=0
+  _list_at=$next
+  if [[ -z "${_list[$next]}" ]]; then _list_move $(( $1 > 0 ? 1 : -1 )); fi
+  return 0
+}
+
+_list_draw() {
+  local index row text position="" count=${#_list[@]}
+  if [[ "$_list_filter" == yes ]]; then
+    if [[ -n "$_list_query" ]]; then
+      _put "${ACCENT}> ${RESET}${_list_query}${SELECTED} "
+    else
+      _put "${ACCENT}> ${SELECTED} ${RESET}${DIM}type to search"
+    fi
+    _put ""
+  fi
+  # Leave room for the gap and the hint line.
+  _list_rows=$((TERM_HEIGHT - _ROW - 1))
+  (( _list_rows > 12 )) && _list_rows=12
+  (( _list_rows < 1 )) && _list_rows=1
+  (( _list_at < _list_top )) && _list_top=$_list_at
+  (( _list_at >= _list_top + _list_rows )) && _list_top=$((_list_at - _list_rows + 1))
+  (( count == 0 )) && _put "${DIM}No match"
+  for (( row = 0; row < _list_rows && _list_top + row < count; row++ )); do
+    index=$((_list_top + row))
+    text=" ${_list[$index]}"
+    text=${text:0:TUI_WIDTH}
+    if (( index == _list_at )); then
+      printf -v text '%s%*s' "$text" "$((TUI_WIDTH - ${#text}))" ""
+      _put "${SELECTED}${text}"
+    else
+      _put "$text"
+    fi
+  done
+  _put ""
+  if (( count > _list_rows )); then position="$((_list_at + 1))/${count}"; fi
+  _put_hint "↑↓ move • enter select • esc ${TUI_ESC_LABEL}" "$position"
+}
+
+_list_handle() {
+  case "$KEY" in
+    up|backtab) _list_move -1 ;;
+    down|tab) _list_move 1 ;;
+    pageup) _list_move "-$((_list_rows > 1 ? _list_rows : 2))" ;;
+    pagedown) _list_move "$((_list_rows > 1 ? _list_rows : 2))" ;;
+    home) _list_move -100000 ;;
+    end) _list_move 100000 ;;
+    left) return "$TUI_BACK" ;;
+    enter|right) if (( ${#_list[@]} > 0 )); then return 10; fi ;;
+    char)
+      if [[ "$_list_filter" == yes ]]; then _list_query+="$CHAR"; _list_apply_filter; fi ;;
+    backspace)
+      if [[ -n "$_list_query" ]]; then _list_query=${_list_query%?}; _list_apply_filter; fi ;;
+    clear)
+      if [[ -n "$_list_query" ]]; then _list_query=""; _list_apply_filter; fi ;;
+  esac
+  return 0
+}
+
+tui_menu() {
+  local selected="$1" status=0; shift
+  _list=("$@") _list_all=("$@") _list_query="" _list_filter=no
+  _list_find "$selected"
+  _tui_run _list_draw _list_handle || status=$?
+  (( status == 0 )) || return "$status"
+  printf '%s' "${_list[$_list_at]}"
+}
+
+tui_search() {
+  local status=0
+  mapfile -t _list_all
+  _list=("${_list_all[@]}") _list_query="" _list_filter=yes
+  _list_find "${1:-}"
+  _tui_run _list_draw _list_handle || status=$?
+  (( status == 0 )) || return "$status"
+  printf '%s' "${_list[$_list_at]}"
+}
+
+# ============================================================================
+# Text fields
+# ============================================================================
+_field="" _field_at=0 _field_default="" _field_secret=no
+
+_field_draw() {
+  local shown="$_field" width=$((TUI_WIDTH - 3)) offset=0 under
+  if [[ "$_field_secret" == yes ]]; then shown=${shown//?/•}; fi
+  if [[ -z "$shown" && -n "$_field_default" ]]; then
+    _put "${ACCENT}> ${SELECTED}${_field_default:0:1}${RESET}${DIM}${_field_default:1}"
   else
-    log_error "$msg"
+    # Scroll horizontally so the cursor always stays visible.
+    (( _field_at > width )) && offset=$((_field_at - width))
+    under=${shown:_field_at:1}
+    _put "${ACCENT}> ${RESET}${shown:offset:_field_at-offset}${SELECTED}${under:- }${RESET}${shown:_field_at+1:width-(_field_at-offset)}"
   fi
+  _put ""
+  _put_hint "enter continue • esc ${TUI_ESC_LABEL}"
+}
 
-  return "$rc"
+_field_handle() {
+  case "$KEY" in
+    char)
+      _field="${_field:0:_field_at}${CHAR}${_field:_field_at}"
+      _field_at=$((_field_at + 1)) ;;
+    backspace)
+      if (( _field_at > 0 )); then
+        _field="${_field:0:_field_at-1}${_field:_field_at}"
+        _field_at=$((_field_at - 1))
+      fi ;;
+    delete) _field="${_field:0:_field_at}${_field:_field_at+1}" ;;
+    left) if (( _field_at > 0 )); then _field_at=$((_field_at - 1)); fi ;;
+    right) if (( _field_at < ${#_field} )); then _field_at=$((_field_at + 1)); fi ;;
+    home) _field_at=0 ;;
+    end) _field_at=${#_field} ;;
+    clear) _field="" _field_at=0 ;;
+    enter) return 10 ;;
+  esac
+  return 0
+}
+
+# DEFAULT is a dim suggestion used when the field is left empty.
+tui_input() {
+  local status=0
+  _field_default="${1:-}" _field="${2:-}" _field_secret=no
+  _field_at=${#_field}
+  _tui_run _field_draw _field_handle || status=$?
+  (( status == 0 )) || return "$status"
+  printf '%s' "${_field:-$_field_default}"
+}
+
+tui_password() {
+  local status=0
+  _field_default="" _field="" _field_secret=yes _field_at=0
+  _tui_run _field_draw _field_handle || status=$?
+  (( status == 0 )) || return "$status"
+  printf '%s' "$_field"
 }
 
 # ============================================================================
-# Blocking wait with spinner (no command -- just visual delay)
-#
-# Usage: tui_wait "Waiting for network..." 5
-# Shows spinner for N seconds.
+# Buttons
 # ============================================================================
-tui_wait() {
-  local msg="$1"
-  local secs="${2:-3}"
+_buttons=() _button_at=0
 
-  # ASCII spinner -- avoids UTF-8 issues in early console
-  local -a spin=()
-  mapfile -t spin < <(_spinner_frames)
-  local spin_idx=0
-  local end_time=$(( SECONDS + secs ))
-
-  while (( SECONDS < end_time )); do
-    local frame="${spin[$spin_idx]}"
-    spin_idx=$(( (spin_idx + 1) % ${#spin[@]} ))
-    printf '\r%s%s%s %s%s' "$PAD" "${STATUS_COLOR}" "$frame" "$msg" "${RESET}"
-    sleep 0.1
+_buttons_draw() {
+  local index row="" color
+  for index in "${!_buttons[@]}"; do
+    color="$RESET"
+    if (( index == _button_at )); then color="$SELECTED"; fi
+    row+="${color}   ${_buttons[$index]}   ${RESET}  "
   done
+  _put "$row"
+  _put ""
+  if (( ${#_buttons[@]} > 1 )); then
+    _put_hint "←→ move • enter select • esc ${TUI_ESC_LABEL}"
+  else
+    _put_hint "enter ${_buttons[0],,}"
+  fi
+}
 
-  # Clear the spinner line
-  printf '\r%s\r' "$(printf '%*s' "$TERM_WIDTH" "")"
+_buttons_handle() {
+  local count=${#_buttons[@]}
+  case "$KEY" in
+    left|up|backtab) if (( _button_at > 0 )); then _button_at=$((_button_at - 1)); fi ;;
+    right|down) if (( _button_at < count - 1 )); then _button_at=$((_button_at + 1)); fi ;;
+    tab) _button_at=$(( (_button_at + 1) % count )) ;;
+    enter) return 10 ;;
+  esac
+  return 0
+}
+
+tui_confirm() {
+  local status=0
+  _buttons=("$1" "$2") _button_at=0
+  if [[ "${3:-yes}" == no ]]; then _button_at=1; fi
+  _tui_run _buttons_draw _buttons_handle || status=$?
+  (( status == 0 )) || return "$status"
+  return "$_button_at"
+}
+
+# A single action. Esc does nothing here, so only Enter moves on.
+tui_button() {
+  local status
+  while true; do
+    status=0
+    _buttons=("$1") _button_at=0
+    _tui_run _buttons_draw _buttons_handle || status=$?
+    (( status == TUI_BACK )) || return "$status"
+  done
 }
 
 # ============================================================================
-# Long Operation Progress Display
-#
-# How it works:
-#   1. Call start_progress "Status message"
-#   2. Run your command with output >> "$PROGRESS_LOG" 2>&1
-#   3. Call stop_progress
-#
-# While running, a background process updates the dynamic region every 0.1s:
-#   [banner]
-#   [status message with spinner]
-#   [last N lines of log, truncated to fit]
-#
-# The header remains static except on resize; each dynamic frame is buffered.
-# The background process is killed cleanly by stop_progress.
+# Progress
 # ============================================================================
+#   start_progress "Installing base system" 12 32
+#   command >> "$PROGRESS_LOG" 2>&1
+#   stop_progress
+# A background process repaints only the status, bar and log rows. Consecutive
+# stages reuse the screen, so there is no flicker between them.
 PROGRESS_LOG=""
+LAST_STAGE_LOG=""
 _PROGRESS_PID=""
-_PROGRESS_STATUS=""
 
 start_progress() {
   stop_progress
-  local status_msg="${1:-Installing...}"
-  _PROGRESS_STATUS="$status_msg"
-
-  # Keep every stage, including failures. Copy live logs before reboot.
   INSTALL_LOG_DIR="${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}"
   mkdir -p "$INSTALL_LOG_DIR" || return 1
   chmod 700 "$INSTALL_LOG_DIR"
+  # Every stage keeps its log, including failures.
   PROGRESS_LOG=$(mktemp "${INSTALL_LOG_DIR}/stage.XXXXXX.log") || return 1
-  printf '==> %s\n' "$status_msg" >> "$PROGRESS_LOG"
-
-  # Ensure banner cache exists
-  _build_banner_cache
-
-  # Hide cursor, clear screen once, draw banner once.
-  # The background loop then updates only the status + log region in-place.
-  printf '%s' "${ANSI_HIDE_CURSOR}"
-  printf '%s' "${ANSI_CLEAR_SCREEN}"
-  printf '%s' "$_BANNER_CACHE"
-
-  # Start background in-place update loop
-  _progress_loop &
+  printf '==> %s\n' "$1" >> "$PROGRESS_LOG"
+  _compute_layout
+  if [[ "$_TUI_PROGRESS_SIZE" != "$TERM_HEIGHT $TERM_WIDTH" ]]; then
+    _paint_progress_base
+    _flush
+  fi
+  _progress_loop "$1" "${2:-0}" "${3:-${2:-0}}" &
   _PROGRESS_PID=$!
 }
 
+_paint_progress_base() {
+  _compute_layout
+  _BUF="${ANSI_HIDE_CURSOR}${ANSI_CLEAR_SCREEN}"
+  _logo
+  _TUI_PROGRESS_SIZE="$TERM_HEIGHT $TERM_WIDTH"
+}
+
+# How far the running stage has got (0-100), read from its own output: pacman's
+# installed/total package count, then the desktop wrapper's phase markers.
+_stage_percent() {
+  awk '
+    /^Packages? \([0-9]+\)/ && !total { match($0, /[0-9]+/); total = substr($0, RSTART, RLENGTH) }
+    /^installing / { installed++ }
+    /Phase 0:/ { desktop = 1 }
+    /Phase A:/ { mark = 75 }
+    /^\[A[0-9]+\]/ { mark = 75 + substr($0, 3) / 2 }
+    /^ +\[B\] [0-9]+/ { mark = 84 + $2 * 15 / 16 }
+    END {
+      done = total ? installed * 100 / total : 0
+      if (done > 100) done = 100
+      if (desktop) done = mark ? mark : done * .75
+      printf "%d", done
+    }' "$1" 2>/dev/null
+}
+
 _progress_loop() {
-  # --- Layout ---
-  local log_start_row=$((BANNER_HEIGHT + 3))
-  local max_lines=$(( TERM_HEIGHT - log_start_row ))
-  (( max_lines < 1 )) && max_lines=1
-  (( max_lines > 20 )) && max_lines=20
-
-  # Keep the dim arrow-prefixed log inside the wordmark/terminal width.
-  local -i max_w=$((TERM_WIDTH - PADDING_LEFT - 4))
-  (( max_w > LOGO_DISPLAY_WIDTH - 4 )) && max_w=$((LOGO_DISPLAY_WIDTH - 4))
-  (( max_w < 1 )) && max_w=1
-
-  local erase_eol=$'\033[K'
-  local -a spin=()
-  mapfile -t spin < <(_spinner_frames)
-  local spin_idx=0
-  local controls=$'[\001-\037\177]'
-
+  local status="$1" from="$2" to="$3"
+  local tick=0 stage=0 percent bar_width filled bar rest elapsed line first log_rows row
+  local escape=$'\033' controls=$'[\001-\037\177]'
+  local -a lines
   while true; do
     _compute_layout
-    if [[ "$_BANNER_SIZE" != "$TERM_HEIGHT $TERM_WIDTH" ]]; then
-      _build_banner_cache
-      printf '%s%s' "$ANSI_CLEAR_SCREEN" "$_BANNER_CACHE"
-      log_start_row=$((BANNER_HEIGHT + 3))
-      max_lines=$((TERM_HEIGHT - log_start_row))
-      (( max_lines < 1 )) && max_lines=1
-      (( max_lines > 20 )) && max_lines=20
-      max_w=$((TERM_WIDTH - PADDING_LEFT - 4))
-      (( max_w > LOGO_DISPLAY_WIDTH - 4 )) && max_w=$((LOGO_DISPLAY_WIDTH - 4))
-      (( max_w < 1 )) && max_w=1
+    if [[ "$_TUI_PROGRESS_SIZE" != "$TERM_HEIGHT $TERM_WIDTH" ]]; then
+      _paint_progress_base
     fi
-    local output="" position=""
-    printf -v output '\033[%d;1H%s' "$((BANNER_HEIGHT + 1))" "$erase_eol"
-    local frame="${spin[$spin_idx]}"
-    spin_idx=$(( (spin_idx + 1) % ${#spin[@]} ))
-    output+="${PAD}${STATUS_COLOR}${frame} ${_PROGRESS_STATUS:0:max_w}${RESET}"
+    first=$((_TUI_TOP + 9))
+    (( TERM_WIDTH < LOGO_DISPLAY_WIDTH + 2 || TERM_HEIGHT < 20 )) && first=$((_TUI_TOP + 4))
+    _ROW=$first
 
-    # --- Log region (rows 13+) ---
-    printf -v position '\033[%d;1H' "$log_start_row"
-    output+="$position"
+    (( tick % 5 == 0 )) && { stage=$(_stage_percent "$PROGRESS_LOG") || stage=0; }
+    tick=$((tick + 1))
+    percent=$((from + (to - from) * ${stage:-0} / 100))
 
-    local lines_printed=0
+    elapsed=""
+    if [[ -n "${INSTALL_START_SECONDS:-}" ]] && declare -F format_duration >/dev/null; then
+      elapsed=$(format_duration "$((SECONDS - INSTALL_START_SECONDS))")
+    fi
+    _put_pair "$status" "$elapsed"
+    _put ""
+    bar_width=$((TUI_WIDTH - 5))
+    (( bar_width < 1 )) && bar_width=1
+    filled=$((bar_width * percent / 100))
+    printf -v bar '%*s' "$filled" ""
+    printf -v rest '%*s' "$((bar_width - filled))" ""
+    printf -v line '%4d%%' "$percent"
+    _put "${ACCENT}${bar// /█}${RESET}${DIM}${rest// /░}${RESET}${line}"
+    _put ""
 
-    if [[ -f "$PROGRESS_LOG" ]] && [[ -s "$PROGRESS_LOG" ]]; then
-      # Read last N lines into an array — no external commands in the loop
-      local -a log_arr=()
-      while IFS= read -r _l; do
-        log_arr+=("$_l")
-      done < <(tail -n "$max_lines" "$PROGRESS_LOG" 2>/dev/null)
-
-      local idx
-      for idx in "${!log_arr[@]}"; do
-        local raw_line="${log_arr[$idx]}"
-
-        # --- Strip ANSI sequences + \r using pure bash ---
-        # Remove \r
-        raw_line="${raw_line//$'\r'/}"
-        # Remove ESC[...X sequences (colors, cursor, etc.)
-        # Pattern: strip everything between ESC[ and the next letter
-        local stripped=""
-        local rest="$raw_line"
-        while [[ "$rest" =~ ^([^$'\033']*)([$'\033'])(.*)$ ]]; do
-          stripped+="${BASH_REMATCH[1]}"
-          rest="${BASH_REMATCH[3]}"
-          # Skip past the escape sequence: [ or ( then params then letter
-          if [[ "$rest" =~ ^[\[\(][0-9\;\?]*[a-zA-Z](.*)$ ]]; then
-            rest="${BASH_REMATCH[1]}"
-          elif [[ "$rest" =~ ^[=\>](.*)$ ]]; then
-            rest="${BASH_REMATCH[1]}"
-          else
-            # Unknown escape — skip just the ESC char, keep the rest
-            : # rest is already advanced past the ESC
-          fi
-        done
-        stripped+="$rest"
-        stripped="${stripped//$controls/}"
-
-        # Skip blank lines
-        [[ -z "${stripped}" || -z "${stripped// /}" ]] && continue
-
-        # --- Truncate: pure bash, no external tools ---
-        if (( ${#stripped} > max_w )); then
-          stripped="${stripped:0:max_w}"
-        fi
-
-        # Print: erase line + padded output
-        output+="${erase_eol}${PAD}${GRAY}  → ${stripped}${RESET}"$'\n'
-        lines_printed=$(( lines_printed + 1 ))
-        (( lines_printed >= max_lines )) && break
+    log_rows=$((TERM_HEIGHT - _ROW))
+    (( log_rows > 6 )) && log_rows=6
+    (( log_rows < 0 )) && log_rows=0
+    lines=()
+    # Escape sequences and control bytes from tools must not reach the screen.
+    while IFS= read -r line; do
+      while [[ "$line" =~ ^([^$escape]*)$escape(.*)$ ]]; do
+        rest="${BASH_REMATCH[2]}"
+        line="${BASH_REMATCH[1]}"
+        if [[ "$rest" =~ ^[\[\(][0-9\;\?]*[a-zA-Z](.*)$ ]]; then rest="${BASH_REMATCH[1]}"
+        elif [[ "$rest" =~ ^[=\>](.*)$ ]]; then rest="${BASH_REMATCH[1]}"; fi
+        line+="$rest"
       done
-    fi
-
-    # Clear remaining stale lines
-    local remaining=$(( max_lines - lines_printed ))
-    local j
-    for (( j = 0; j < remaining; j++ )); do
-      output+="${erase_eol}"$'\n'
-    done
-
-    printf '%s' "$output"
-    sleep 0.1
+      line="${line//$controls/}"
+      [[ -n "${line// /}" ]] && lines+=("${line:0:TUI_WIDTH}")
+    done < <(tail -n $((log_rows * 2)) "$PROGRESS_LOG" 2>/dev/null)
+    row=$((${#lines[@]} - log_rows))
+    (( row < 0 )) && row=0
+    for line in "${lines[@]:row:log_rows}"; do _put "${DIM}${line}"; done
+    (( _ROW <= TERM_HEIGHT )) && _BUF+="${RESET}"$'\033['"${_ROW};1H"$'\033[J'
+    _flush
+    sleep 0.2
   done
 }
 
 stop_progress() {
-  # Kill the background redraw loop
   if [[ -n "$_PROGRESS_PID" ]]; then
     kill "$_PROGRESS_PID" 2>/dev/null || true
     wait "$_PROGRESS_PID" 2>/dev/null || true
     _PROGRESS_PID=""
   fi
-
-  # Logs are deliberately retained for diagnosis.
+  [[ -z "$PROGRESS_LOG" ]] || LAST_STAGE_LOG="$PROGRESS_LOG"
   PROGRESS_LOG=""
-  _PROGRESS_STATUS=""
-
-  # Keep cursor hidden -- show_banner hides it, interactive prompts show it
 }
 
-# ============================================================================
-# Run a command with progress display
-# Usage: run_with_progress "Status message" command [args...]
-# ============================================================================
+# run_with_progress "Status" FROM TO command [args...]
 run_with_progress() {
-  local status_msg="$1"; shift
-
-  start_progress "$status_msg"
-
   local rc=0
-  "$@" >> "$PROGRESS_LOG" 2>&1 || rc=$?
-
+  start_progress "$1" "$2" "$3"
+  "${@:4}" >> "$PROGRESS_LOG" 2>&1 || rc=$?
   stop_progress
-
   return "$rc"
 }
 
 # ============================================================================
-# Simple command runner (no progress display -- for quick operations)
+# Start and cleanup
 # ============================================================================
-run_cmd() {
-  local desc="$1"; shift
-  log_step "$desc"
-  local rc=0
-  "$@" 2>&1 | while IFS= read -r line; do log_cmd "$line"; done
-  rc=${PIPESTATUS[0]}
-  if [[ $rc -eq 0 ]]; then
-    log_ok "$desc"
-  else
-    log_error "$desc (exit: $rc)"
-    return "$rc"
+tui_start() {
+  _tui_palette
+  if [[ "$TUI_PROFILE" == console ]]; then
+    # After a quiet boot the kernel shows a dummy console without fonts until
+    # something is printed. An invisible dot brings up the real one.
+    printf '\033[0;30;40m.'
+    local _try
+    for _try in {1..20}; do
+      showconsolefont -i &>/dev/null </dev/tty && break
+      sleep 0.05
+    done
   fi
+  _paint_base
+  _flush
 }
 
-# ============================================================================
-# Interactive Prompts (gum-based)
-#
-# CENTERING STRATEGY: gum's --padding adds internal whitespace inside the
-# widget but does NOT shift the widget itself to the right. Instead, we
-# prefix the --prompt string with "$PAD" (spaces) so gum renders the
-# prompt text starting at the correct column.
-#
-# CURSOR: All interactive prompts show the cursor before invoking gum,
-# then hide it again after. This ensures the cursor is only visible
-# when the user needs to type.
-# ============================================================================
-
-# --- Menu (gum choose) ---
-tui_menu() {
-  local prompt="$1"; shift
-  local items=("$@")
-
-  printf '%s' "${ANSI_SHOW_CURSOR}" >/dev/tty
-  local choice
-  choice=$(printf '%s\n' "${items[@]}" | gum choose \
-    --header="${PAD}${prompt}" \
-    --header.foreground="255" \
-    --cursor="${PAD}→ " \
-    --cursor.foreground="212" \
-    --selected.foreground="212" \
-    --unselected-prefix="${PAD}  " \
-    --height="$(_available_height 15)" \
-    --no-show-help \
-    2>/dev/tty) || { printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty; return 1; }
-  printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty
-  printf '%s' "$choice"
-}
-
-# --- Yes/No (gum choose with Yes/No) ---
-# gum confirm renders buttons and hint at column 0 with no way to indent.
-# We use gum choose instead, which supports --cursor and --unselected-prefix.
-tui_yesno() {
-  local prompt="$1"
-  local default="${2:-y}"
-
-  local items=("Yes" "No")
-  [[ "$default" != "y" ]] && items=("No" "Yes")
-
-  printf '%s' "${ANSI_SHOW_CURSOR}" >/dev/tty
-  local choice
-  choice=$(printf '%s\n' "${items[@]}" | gum choose \
-    --header="${PAD}${prompt}" \
-    --header.foreground="255" \
-    --cursor="${PAD}→ " \
-    --cursor.foreground="212" \
-    --selected.foreground="212" \
-    --unselected-prefix="${PAD}  " \
-    --height="$(_available_height 4)" \
-    --no-show-help \
-    2>/dev/tty) || { printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty; return 1; }
-  printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty
-
-  [[ "$choice" == "Yes" ]]
-}
-
-# --- Text Input (gum input) ---
-# Default is shown as placeholder (greyed hint). Field starts empty.
-# If user submits empty, we return the default value.
-tui_input() {
-  local label="$1"
-  local default="${2:-}"
-
-  local args=(
-    --prompt="${PAD}${label}> "
-    --prompt.foreground="212"
-    --cursor.foreground="212"
-    --width="$LOGO_DISPLAY_WIDTH"
-    --no-show-help
-  )
-  [[ -n "$default" ]] && args+=(--placeholder="$default")
-
-  printf '%s' "${ANSI_SHOW_CURSOR}" >/dev/tty
-  local result
-  result=$(gum input "${args[@]}" 2>/dev/tty) || {
-    printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty
-    return 1
-  }
-  printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty
-
-  # If user submitted empty, use the default
-  if [[ -z "$result" && -n "$default" ]]; then
-    printf '%s' "$default"
-  else
-    printf '%s' "$result"
-  fi
-}
-
-# --- Password (gum input --password) ---
-tui_password() {
-  local label="$1"
-
-  printf '%s' "${ANSI_SHOW_CURSOR}" >/dev/tty
-  local result
-  result=$(gum input \
-    --password \
-    --prompt="${PAD}${label}> " \
-    --prompt.foreground="212" \
-    --cursor.foreground="212" \
-    --width="$LOGO_DISPLAY_WIDTH" \
-    --no-show-help \
-    2>/dev/tty) || { printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty; return 1; }
-  printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty
-  printf '%s' "$result"
-}
-
-# --- Search / Filter (gum filter) ---
-tui_search() {
-  local label="$1"
-
-  printf '%s' "${ANSI_SHOW_CURSOR}" >/dev/tty
-  local result
-  result=$(gum filter \
-    --prompt="${PAD}${label}> " \
-    --prompt.foreground="212" \
-    --indicator=" ${PAD}•" \
-    --indicator.foreground="212" \
-    --match.foreground="212" \
-    --cursor-text.foreground="255" \
-    --height="$(_available_height 20)" \
-    --no-show-help \
-    --placeholder="type to search..." \
-    2>/dev/tty) || { printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty; return 1; }
-  printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty
-  printf '%s' "$result"
-}
-
-# --- Multi-select (gum choose --no-limit) ---
-tui_multiselect() {
-  local prompt="$1"
-
-  printf '%s' "${ANSI_SHOW_CURSOR}" >/dev/tty
-  local result
-  result=$(gum choose --no-limit \
-    --header="${PAD}${prompt}" \
-    --header.foreground="255" \
-    --cursor="${PAD}→ " \
-    --cursor.foreground="212" \
-    --selected.foreground="212" \
-    --unselected-prefix="${PAD}  " \
-    --height="$(_available_height 20)" \
-    --no-show-help \
-    2>/dev/tty) || { printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty; return 1; }
-  printf '%s' "${ANSI_HIDE_CURSOR}" >/dev/tty
-  printf '%s' "$result"
-}
-
-# --- Message box ---
-tui_msg() {
-  echo "" >&2
-  printf '%s%s%s%s\n\n' "$PAD" "${WHITE}" "$1" "${RESET}" >&2
-  printf '%s%sPress Enter to continue...%s' "$PAD" "${DIM}" "${RESET}" >&2
-  printf '%s' "${ANSI_SHOW_CURSOR}"
-  read -r </dev/tty
-  printf '%s' "${ANSI_HIDE_CURSOR}"
-}
-
-# --- Error message ---
-tui_error() {
-  echo "" >&2
-  printf '%s%sERROR: %s%s\n\n' "$PAD" "${RED}" "$1" "${RESET}" >&2
-  printf '%s%sPress Enter to continue...%s' "$PAD" "${DIM}" "${RESET}" >&2
-  printf '%s' "${ANSI_SHOW_CURSOR}"
-  read -r </dev/tty
-  printf '%s' "${ANSI_HIDE_CURSOR}"
-}
-
-# --- Styled boxes (gum style with --margin for indent) ---
-tui_success_box() {
-  echo "" >&2
-  gum style --foreground="10" --border="rounded" --border-foreground="10" \
-    --padding="1 3" --margin="0 0 0 $PADDING_LEFT" "$1" >&2
-  echo "" >&2
-}
-
-tui_warning_box() {
-  echo "" >&2
-  gum style --foreground="11" --border="rounded" --border-foreground="11" \
-    --padding="1 3" --margin="0 0 0 $PADDING_LEFT" "$1" >&2
-  echo "" >&2
-}
-
-tui_info_box() {
-  echo "" >&2
-  gum style --foreground="14" --border="rounded" --border-foreground="14" \
-    --padding="1 3" --margin="0 0 0 $PADDING_LEFT" "$1" >&2
-  echo "" >&2
-}
-
-# ============================================================================
-# Cleanup
-# ============================================================================
 _tui_cleanup() {
-  # Kill progress monitor if running
-  if [[ -n "${_PROGRESS_PID:-}" ]]; then
-    kill "$_PROGRESS_PID" 2>/dev/null || true
-    wait "$_PROGRESS_PID" 2>/dev/null || true
-  fi
-  printf '%s' "${ANSI_SHOW_CURSOR}" 2>/dev/null || true
+  stop_progress
+  _tui_close
+  printf '%s' "${ANSI_SHOW_CURSOR}"
 }
+
+_tui_colors
 trap _tui_cleanup EXIT
-
-# ============================================================================
-# Backward Compatibility Aliases
-# ============================================================================
-setup_output_area() { :; }
-dlg_menu()     { local t="$1"; shift; tui_menu "$t" "$@"; }
-dlg_yesno()    { tui_yesno "$1"; }
-dlg_input()    { tui_input "$1" "${2:-}"; }
-dlg_password() { tui_password "$1"; }
-dlg_msgbox()   { tui_msg "$1"; }
-dlg_search()   { tui_search "$1"; }
-
-dlg_checklist() {
-  local t="$1"; shift; local items=()
-  while [[ $# -ge 2 ]]; do items+=("$1"); shift 2; done
-  printf '%s\n' "${items[@]}" | tui_multiselect "$t"
-}
-
-dlg_radiolist() {
-  local t="$1"; shift; local items=()
-  while [[ $# -ge 2 ]]; do items+=("$1"); shift 2; done
-  tui_menu "$t" "${items[@]}"
-}

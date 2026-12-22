@@ -9,6 +9,6 @@ RUN set -eu; \
     'Server = https://ftp.halifax.rwth-aachen.de/archlinux/$repo/os/$arch' \
     > /etc/pacman.d/mirrorlist; \
     i=0; until pacman -Syu --noconfirm; do i=$((i+1)); [ "$i" -lt 6 ] || exit 1; sleep 5; done; \
-    i=0; until pacman -S --needed --noconfirm archiso grub git python shellcheck gum gnupg curl zstd; do i=$((i+1)); [ "$i" -lt 6 ] || exit 1; sleep 5; done
+    i=0; until pacman -S --needed --noconfirm archiso grub git python shellcheck gnupg curl zstd; do i=$((i+1)); [ "$i" -lt 6 ] || exit 1; sleep 5; done
 WORKDIR /project
 ENV PYTHONDONTWRITEBYTECODE=1

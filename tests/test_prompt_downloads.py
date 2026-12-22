@@ -12,24 +12,6 @@ class PromptDownloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def test_text_input_distinguishes_cancel_from_submitted_blank(self):
-        source = (ROOT / 'airootfs/root/lib/tui.sh').read_text()
-        function = 'tui_input() {' + source.split('tui_input() {', 1)[1].split('\n}', 1)[0] + '\n}'
-        # Redirect only terminal control bytes; gum output/status are real shell
-        # values. No physical terminal or production prompt is modified.
-        function = function.replace('/dev/tty', '/dev/null')
-        self.check_bash(function + '''
-            ANSI_SHOW_CURSOR= ANSI_HIDE_CURSOR= PAD= LOGO_DISPLAY_WIDTH=60
-            gum() { return 130; }
-            value=unexpected
-            if value=$(tui_input Hostname hyprflux); then exit 10; fi
-            [[ -z "$value" ]]
-            gum() { return 0; }
-            [[ $(tui_input Hostname hyprflux) == hyprflux ]]
-            gum() { printf custom-name; }
-            [[ $(tui_input Hostname hyprflux) == custom-name ]]
-        ''')
-
     def test_locale_defaults_to_english_without_a_selection_step(self):
         installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         self.assertNotIn('step_locale', installer)
@@ -53,172 +35,190 @@ class PromptDownloadTests(unittest.TestCase):
                 result = bash(f'MOUNT_POINT={temp!r}\n' + assertion)
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
-    def test_wizard_removes_keyboard_profile_review_menus_and_defaults(self):
+    def test_every_question_comes_before_the_first_disk_write(self):
         source = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
-        main = source.split('main() {', 1)[1]
-        for removed in ('step_keyboard', 'step_profile', 'step_review'):
-            self.assertNotIn(removed, main)
-            self.assertNotIn(f'{removed}()', source)
+        main = source.split('\nmain() {', 1)[1]
+        for removed in ('step_keyboard', 'step_profile', 'gum ', 'fzf'):
+            self.assertNotIn(removed, source)
         self.assertIn('INSTALL_PROFILE="full"', source)
         self.assertIn('INSTALL_KEYMAP="us"', source)
         self.assertIn('INSTALL_XKB_LAYOUT="us"', source)
-        self.assertLess(main.index('step_disk '), main.index('prepare_installation'))
-        self.assertLess(main.index('prepare_installation'), main.index('step_base_install'))
+        order = [main.index(step) for step in ('run_wizard', 'partition_disk', 'prepare_installation', 'step_base_install')]
+        self.assertEqual(order, sorted(order))
+        wizard = source[source.index('step_welcome() {'):source.index('partition_disk() {')]
+        for command in ('sgdisk', 'wipefs', 'mkfs', 'mkswap', 'partprobe'):
+            self.assertNotIn(command, wizard)
 
     def test_required_prompt_cancellation_exits_cleanly_before_next_step(self):
-        for step in ('step_timezone', 'step_hostname', 'step_user'):
+        for step in ('step_timezone', 'step_hostname', 'step_username', 'step_password'):
             with self.subTest(step=step):
                 result = self.check_bash('''
                     source airootfs/root/hyprflux-install.sh
-                    show_banner() { :; }
-                    set_status() { :; }
-                    tui_print() { :; }
+                    tui_draw() { :; }
                     log_warn() { printf 'CANCELLED\\n'; }
                     curl() { return 1; }
-                    timedatectl() { printf UTC; }
-                    list_utf8_locales() { printf en_US.UTF-8; }
-                    tui_search() { cat >/dev/null; return 130; }
-                    tui_menu() { return 130; }
-                    tui_input() { return 130; }
-                ''' + step + '\nprintf "WRONGLY_CONTINUED\\n"')
+                    timedatectl() { [[ $1 == show ]] && echo yes || printf UTC; }
+                    tui_confirm() { return 0; }
+                    tui_search() { cat >/dev/null; answer step_timezone UTC; }
+                    tui_input() { if [[ ${1:-} == hyprflux ]]; then answer step_hostname box; else answer step_username fluxfixture; fi; }
+                    tui_password() { answer step_password secret; }
+                    step_disk() { printf 'WRONGLY_CONTINUED\\n'; exit 0; }
+                    answer() { [[ $1 == "$stop" ]] && return 130; printf '%s' "$2"; }
+                    stop=''' + step + '\nrun_wizard\n')
                 self.assertIn('CANCELLED', result.stdout)
                 self.assertNotIn('WRONGLY_CONTINUED', result.stdout)
 
-    def test_password_cancellation_is_not_an_install_failure(self):
-        result = self.check_bash('''
-            source airootfs/root/hyprflux-install.sh
-            show_banner() { :; }
-            set_status() { :; }
-            log_warn() { printf 'CANCELLED\\n'; }
-            tui_input() { printf fluxfixture; }
-            validate_username() { return 0; }
-            tui_password() { return 130; }
-            step_user
-            printf 'WRONGLY_CONTINUED\\n'
-        ''')
-        self.assertIn('CANCELLED', result.stdout)
-        self.assertNotIn('WRONGLY_CONTINUED', result.stdout)
-
-    def test_disk_menu_reselection_does_not_accumulate_stack_frames(self):
+    def test_going_back_and_forth_does_not_accumulate_stack_frames(self):
         self.check_bash('''
             source airootfs/root/hyprflux-install.sh
-            show_banner() { :; }
-            set_status() { :; }
-            tui_menu() { printf 'Automatic (wipe entire disk)'; }
+            timedatectl() { echo yes; }
             rounds=0
-            step_disk_auto() {
-                (( ${#FUNCNAME[@]} < 10 ))
+            for name in step_welcome step_timezone step_hostname step_username step_password step_swap step_review; do
+                eval "$name() { return 0; }"
+            done
+            step_disk() {
+                (( ${#FUNCNAME[@]} < 6 ))
                 rounds=$((rounds + 1))
-                INSTALL_RESELECT_DISK=true
-                if (( rounds == 200 )); then INSTALL_RESELECT_DISK=false; fi
+                (( rounds >= 200 )) || return "$TUI_BACK"
             }
-            step_disk
+            run_wizard
             [[ $rounds == 200 ]]
         ''')
 
+    def test_going_back_passes_over_steps_that_have_nothing_to_ask(self):
+        result = self.check_bash('''
+            source airootfs/root/hyprflux-install.sh
+            timedatectl() { echo yes; }
+            for name in step_welcome step_timezone step_hostname step_username step_password; do
+                eval "$name() { return 0; }"
+            done
+            visits=0
+            step_disk() { INSTALL_LAYOUT=manual; printf 'DISK '; }
+            step_review() { visits=$((visits + 1)); printf 'REVIEW '; (( visits == 2 )) || return "$TUI_BACK"; }
+            run_wizard
+        ''')
+        self.assertEqual(result.stdout.removesuffix('\x1b[?25h').split(), ['DISK', 'REVIEW', 'DISK', 'REVIEW'])
+
     def test_refusing_wipe_or_cancelling_input_cannot_reach_partitioning(self):
-        for response in ('no', 'cancel'):
-            with self.subTest(response=response):
-                self.check_bash('''
-                    source airootfs/root/hyprflux-install.sh
-                    show_banner() { :; }
-                    set_status() { :; }
-                    disk_is_installable() { return 0; }
-                    blockdev() { echo 42949672960; }
-                    lsblk() { printf '/dev/fixture 40G Fixture\\n'; }
-                    tui_menu() { printf '/dev/fixture (40G) Fixture'; }
-                    start_progress() { exit 41; }
-                    sgdisk() { exit 42; }
-                    wipefs() { exit 43; }
-                    tui_input() { ''' + ('return 130;' if response == 'cancel' else 'printf no;') + ''' }
-                    step_disk_auto
-                    [[ $INSTALL_RESELECT_DISK == true ]]
+        for status in (1, 2, 130):
+            with self.subTest(status=status):
+                result = self.check_bash('''
+            source airootfs/root/hyprflux-install.sh
+            tui_draw() { :; }
+            disk_is_installable() { return 0; }
+            lsblk() { printf '/dev/fixture 40G Fixture\\n'; }
+            blockdev() { echo 42949672960; }
+            start_progress() { PROGRESS_LOG=$(mktemp); printf 'REACHED_PARTITIONING\\n'; }
+            sgdisk() { return 17; }
+            wipefs() { return 0; }
+            die() { printf 'DIED=%s\\n' "$*"; exit 42; }
+                    reviews=$(mktemp); trap 'rm -f "$reviews"' EXIT
+                    INSTALL_LAYOUT=automatic INSTALL_DISK=/dev/fixture
+                    # Choose Install once, then leave the review.
+                    tui_menu() { if [[ -s $reviews ]]; then return 130; fi; echo 1 > "$reviews"; printf Install; }
+                    tui_confirm() { [[ $3 == no ]] || exit 40; return ''' + str(status) + '''; }
+                    status=0; step_review || status=$?
+                    [[ $status == 130 ]]
                 ''')
+                self.assertNotIn('REACHED_PARTITIONING', result.stdout)
 
     def test_too_small_automatic_disk_shows_error_and_returns_to_disk_menu(self):
         result = self.check_bash('''
             source airootfs/root/hyprflux-install.sh
-            show_banner() { :; }
-            set_status() { :; }
-            log_warn() { :; }
+            tui_draw() { :; }
             disk_is_installable() { return 0; }
             lsblk() { printf '/dev/fixture 20G Fixture\\n'; }
-            tui_menu() { printf '/dev/fixture (20G) Fixture'; }
             blockdev() { echo 21474836480; }
+            start_progress() { PROGRESS_LOG=$(mktemp); printf 'REACHED_PARTITIONING\\n'; }
+            sgdisk() { return 17; }
+            wipefs() { return 0; }
+            die() { printf 'DIED=%s\\n' "$*"; exit 42; }
+            tries=$(mktemp); trap 'rm -f "$tries"' EXIT
+            tui_menu() { if [[ -s $tries ]]; then return 2; fi; echo 1 > "$tries"; printf /dev/fixture; }
             tui_error() { printf 'SHOWN_ERROR=%s\\n' "$*"; }
-            sgdisk() { echo UNSAFE_SGDISK; return 99; }
-            wipefs() { echo UNSAFE_WIPEFS; return 99; }
-            tui_yesno() { return 1; }
             INSTALL_PROFILE=desktop
-            step_disk_auto
-            [[ $INSTALL_RESELECT_DISK == true ]]
+            status=0; step_disk || status=$?
+            [[ $status == 2 && -z $INSTALL_DISK ]]
         ''')
         self.assertIn('SHOWN_ERROR=', result.stdout)
         self.assertIn('20 GiB', result.stdout)
         self.assertIn('at least 26 GiB', result.stdout)
-        self.assertNotIn('UNSAFE_SGDISK', result.stdout)
-        self.assertNotIn('UNSAFE_WIPEFS', result.stdout)
+        self.assertNotIn('REACHED_PARTITIONING', result.stdout)
+
+    def test_disk_that_changed_since_the_review_is_never_erased(self):
+        for change in ('disk_is_installable() { return 1; }', 'blockdev() { echo 1000; }', 'blockdev() { return 1; }'):
+            with self.subTest(change=change):
+                result = self.check_bash('''
+            source airootfs/root/hyprflux-install.sh
+            tui_draw() { :; }
+            disk_is_installable() { return 0; }
+            lsblk() { printf '/dev/fixture 40G Fixture\\n'; }
+            blockdev() { echo 42949672960; }
+            start_progress() { PROGRESS_LOG=$(mktemp); printf 'REACHED_PARTITIONING\\n'; }
+            sgdisk() { return 17; }
+            wipefs() { return 0; }
+            die() { printf 'DIED=%s\\n' "$*"; exit 42; }
+                    INSTALL_DISK=/dev/fixture
+                    ''' + change + '''
+                    status=0; ( partition_disk ) || status=$?
+                    [[ $status == 42 ]]
+                ''')
+                self.assertIn('DIED=', result.stdout)
+                self.assertNotIn('REACHED_PARTITIONING', result.stdout)
 
     def test_swap_size_too_large_for_disk_is_reprompted_not_fatal(self):
         result = self.check_bash('''
             source airootfs/root/hyprflux-install.sh
-            show_banner() { :; }
-            set_status() { :; }
-            log_warn() { :; }
+            tui_draw() { :; }
             disk_is_installable() { return 0; }
             lsblk() { printf '/dev/fixture 30G Fixture\\n'; }
-            tui_menu() { printf '/dev/fixture (30G) Fixture'; }
             blockdev() { echo 32212254720; }
-            marker=$(mktemp)
-            rm -f "$marker"
-            trap 'rm -f "$marker"' EXIT
-            tui_input() {
-                if [[ " $* " == *" Type 'yes' "* ]]; then printf yes; return 0; fi
-                if [[ ! -e "$marker" ]]; then touch "$marker"; printf 8; else printf 4; fi
-            }
-            tui_yesno() { return 0; }
-            tui_error() { printf 'SHOWN_ERROR=%s\\n' "$*"; }
             start_progress() { PROGRESS_LOG=$(mktemp); printf 'REACHED_PARTITIONING\\n'; }
-            stop_progress() { :; }
             sgdisk() { return 17; }
             wipefs() { return 0; }
             die() { printf 'DIED=%s\\n' "$*"; exit 42; }
-            INSTALL_PROFILE=desktop
+            INSTALL_PROFILE=desktop INSTALL_DISK=/dev/fixture INSTALL_DISK_GIB=30
+            tries=$(mktemp); trap 'rm -f "$tries"' EXIT
+            tui_menu() {
+                [[ " $* " != *" 8 GB "* && " $* " == *" 4 GB "* ]] || exit 40
+                if [[ -s $tries ]]; then printf '4 GB'; else printf 'Other size'; fi
+            }
+            tui_input() { echo 1 > "$tries"; printf 8; }
+            tui_error() { printf 'SHOWN_ERROR=%s\\n' "$*"; }
+            step_swap
+            [[ $USE_SWAP == true && $SWAP_SIZE == 4 ]]
             set +e
-            ( step_disk_auto )
+            ( set -e; partition_disk )
             status=$?
             set -e
             [[ $status == 42 ]]
         ''')
-        self.assertIn('can fit at most 4 GiB', result.stdout)
+        self.assertIn('from 1 to 4', result.stdout)
         self.assertIn('REACHED_PARTITIONING', result.stdout)
 
     def test_full_profile_exact_minimum_disk_skips_swap_prompt(self):
         result = self.check_bash('''
             source airootfs/root/hyprflux-install.sh
-            show_banner() { :; }
-            set_status() { :; }
-            log_warn() { :; }
+            tui_draw() { :; }
             disk_is_installable() { return 0; }
             lsblk() { printf '/dev/fixture 33G Fixture\\n'; }
-            tui_menu() { printf '/dev/fixture (33G) Fixture'; }
             blockdev() { echo 35433480192; }
-            tui_input() { printf yes; }
-            tui_yesno() { printf WRONG_SWAP_PROMPT; return 1; }
-            tui_print() { printf 'SHOWN_INFO=%s\\n' "$*"; }
             start_progress() { PROGRESS_LOG=$(mktemp); printf 'REACHED_PARTITIONING\\n'; }
-            stop_progress() { :; }
             sgdisk() { return 17; }
             wipefs() { return 0; }
             die() { printf 'DIED=%s\\n' "$*"; exit 42; }
+            tui_menu() { printf /dev/fixture; }
             INSTALL_PROFILE=full
+            step_disk
+            tui_menu() { printf WRONG_SWAP_PROMPT; }
+            status=0; step_swap || status=$?
+            [[ $status == "$STEP_SKIP" && $USE_SWAP == false ]]
             set +e
-            ( step_disk_auto )
+            ( set -e; partition_disk )
             status=$?
             set -e
             [[ $status == 42 ]]
         ''')
-        self.assertIn('No room for swap', result.stdout)
         self.assertIn('REACHED_PARTITIONING', result.stdout)
         self.assertNotIn('WRONG_SWAP_PROMPT', result.stdout)
 
@@ -229,7 +229,6 @@ class PromptDownloadTests(unittest.TestCase):
             check_internet() { printf CALLED_INTERNET; return 1; }
             systemctl() { :; }
             log_ok() { printf 'OK:%s\\n' "$*"; }
-            show_banner() { printf WRONG_BANNER; }
             tui_menu() { printf WRONG_MENU; return 1; }
             check_network
         ''')

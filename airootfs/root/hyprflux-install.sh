@@ -5,14 +5,11 @@
 # Main entry point for the HyprFlux installation.
 #
 # Installation Pipeline:
-#   Step 0:  Network setup
-#   Step 1:  Welcome prompt
-#   Steps 2-6: Configuration (timezone, locale, keyboard, hostname, user)
-#   Step 7:  Disk partitioning (auto/manual)
-#   Step 8:  Install base system (pacstrap)
-#   Step 9:  Configure base system (chroot: locale, bootloader, users)
-#   Step 10: HyprFlux integration (Phase 5)
-#   Step 11: Cleanup & reboot (Phase 5)
+#   1. Questions, one per screen, then a review (run_wizard)
+#   2. Disk: automatic (partition_disk) or manual (step_disk_manual)
+#   3. Base system: pacstrap, then locale, users and bootloader
+#   4. HyprFlux desktop inside the chroot
+#   5. Boot checks, cleanup and reboot
 # ============================================================================
 set -euo pipefail
 
@@ -44,6 +41,9 @@ HYPRFLUX_REF="c7d53621456180fb62e30e4cb7c875aff1148df1"
 USE_SWAP=false
 SWAP_SIZE=0
 INSTALL_START_SECONDS=""
+INSTALL_LAYOUT=automatic
+INSTALL_DISK_GIB=0
+INSTALL_DISK_LABEL=""
 
 # Partition variables (set during disk setup)
 EFI_PART=""
@@ -58,33 +58,18 @@ initialize_installer() {
 [[ $EUID -eq 0 ]] || { printf 'Run the installer as root.\n' >&2; exit 1; }
 exec 8>/run/hyprflux-installer.lock
 flock -n 8 || { printf 'Installer already running on another console.\n' >&2; exit 1; }
-check_terminal_size
 
-# Runtime dependency check: the TUI framework is built on gum + fzf, which
-# must be present in the live environment (they are in packages.x86_64).
-for _req in gum fzf; do
-  if ! command -v "$_req" >/dev/null 2>&1; then
-    printf '\n[ERROR] Required TUI dependency missing: %s\n' "$_req" >&2
-    printf '        The live environment is broken — rebuild the ISO or install %s.\n' "$_req" >&2
-    exit 1
-  fi
-done
-unset _req
-
-show_banner
-check_platform || die "Unsupported firmware or CPU configuration."
+# Boot jobs may still be running. Stop systemd from printing their status over
+# the screen (same as systemd.show_status=0).
+kill -s RTMIN+21 1 2>/dev/null || true
+tui_start
+local problem
+problem=$(check_platform 2>&1) || die "$problem"
 
 # ============================================================================
 # Error Trap
 # ============================================================================
-# ERR trap: clean up progress display, then die.
-# die() also cleans up progress, but the trap fires first.
 trap 'stop_progress 2>/dev/null || true; die "An unexpected error occurred on line $LINENO"' ERR
-
-# ============================================================================
-# Pre-flight: Detect hardware
-# ============================================================================
-set_status "Initializing..."
 
 # Clean stale mounts from a previous (failed) install attempt so a re-run
 # of the installer does not fail with "already mounted".
@@ -99,327 +84,359 @@ if findmnt -R "$MOUNT_POINT" &>/dev/null; then
     die "Target still has active mounts after cleanup; refusing to partition disks."
 fi
 
-tui_wait "Detecting hardware..." 2
 INSTALL_BOOT_MODE=$(detect_boot_mode)
 INSTALL_HAS_NVIDIA=$(detect_nvidia)
 log_info "Boot mode: ${INSTALL_BOOT_MODE^^}"
 log_info "NVIDIA GPU: ${INSTALL_HAS_NVIDIA}"
-if ! python3 "${SCRIPT_DIR}/lib/hardware-report.py" > /var/log/hyprflux-hardware.json; then
-    log_warn "Hardware inventory unavailable; continuing with normal driver detection."
-fi
-tui_wait "Ready" 1
+# Only read after the base install. In the background (without the lock), so that
+# a slow USB drive does not delay the first question.
+{
+    python3 "${SCRIPT_DIR}/lib/hardware-report.py" 2>/dev/null > /var/log/hyprflux-hardware.json \
+        || log_warn "Hardware inventory unavailable; continuing with normal driver detection."
+} 8>&- &
 }
 
 # ============================================================================
-# Step 0: Network Check
+# Network Check
 # ============================================================================
-# NetworkManager handles Ethernet and WiFi. The bundled offline package cache
-# avoids needing the internet during installation; online mode remains as a
-# fallback only when no offline cache is present.
+# The bundled offline package cache avoids needing the internet during
+# installation; online mode remains as a fallback when no cache is present.
 # ============================================================================
 check_network() {
     if offline_package_cache_available; then
         log_ok "Offline ISO package cache detected — no internet connection required."
-        systemctl start NetworkManager 2>/dev/null || true
+        systemctl --no-block start NetworkManager 2>/dev/null || true
         return 0
     fi
-    show_banner
-    set_status "Checking network connection..."
-
     systemctl start NetworkManager
     timedatectl set-ntp true || true
     while true; do
-        if tui_spinner "Checking HTTPS and DNS..." check_internet; then
+        if tui_busy "Checking the network" check_internet; then
             log_ok "Internet connection OK."
             return 0
         fi
         local action
-        action=$(tui_menu "Internet unavailable. Check WiFi, DNS, and system date:" \
-            "Configure network (nmtui)" "Retry" "Open shell" "Cancel installation") || exit 0
+        tui_screen "No internet connection"
+        action=$(TUI_ESC_LABEL=quit; tui_menu "" "Set up network" "Try again" "Open shell" "Quit") \
+            || cancel_installation
         case "$action" in
-            "Configure"*) nmtui || true ;;
-            "Open"*) bash || true ;;
-            "Cancel"*) exit 0 ;;
+            "Set up"*) nmtui || true ;;
+            "Open"*) clear; bash || true ;;
+            "Quit") cancel_installation ;;
         esac
     done
 }
 
 # ============================================================================
-# Step 1: Welcome
+# Questions
 # ============================================================================
+# Each step returns 0 to go on, TUI_BACK for the previous step, TUI_CANCEL to
+# quit, or STEP_SKIP when it has nothing to ask. No step writes to a disk.
+# ============================================================================
+readonly STEP_SKIP=3
+
 step_welcome() {
-    show_banner
-
-    tui_print_bold "Welcome to the HyprFlux Installer!"
-    tui_print ""
-    tui_print "This will install Arch Linux with the HyprFlux Hyprland desktop."
-    tui_print "Requirements:"
-    tui_print "  - No internet required: packages install from the ISO offline cache"
-    tui_print "  - A disk to install to (will be formatted)"
-    tui_print "  - x86_64 CPU, 4GB RAM minimum (8GB recommended)"
-    tui_print "  - At least 33 GiB disk space, plus any swap"
-    tui_print "  - Secure Boot disabled; 64-bit UEFI or legacy BIOS"
-    tui_print ""
-
-    tui_yesno "Continue with installation?" || {
-        show_banner
-        log_warn "Installation cancelled by user."
-        exit 0
-    }
+    local status=0
+    tui_screen "Install HyprFlux" "Arch Linux with the Hyprland desktop."
+    TUI_ESC_LABEL=quit tui_confirm "Start" "Quit" || status=$?
+    (( status == 0 )) || return "$TUI_CANCEL"
 }
 
-# ============================================================================
-# Step 2: Timezone
-# ============================================================================
+# Look up the location while the welcome screen is open. Runs in the background
+# and only preselects an answer, so nobody waits for it or needs a connection.
+# KDE runs this service for installers; it is also the default in Calamares.
+TIMEZONE_GUESS=/run/hyprflux-timezone
+guess_timezone() {
+    local reply="" _try
+    for _try in {1..10}; do
+        # The network may still be connecting. Any reply ends the attempts.
+        if reply=$(curl -s --max-time 5 https://geoip.kde.org/v1/calamares 2>/dev/null); then break; fi
+        sleep 2
+    done
+    # {"time_zone":"Europe/Rome"}, where the slash may be escaped.
+    if [[ "${reply//\\/}" =~ \"time_zone\":\ *\"([A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*)\" \
+        && -f "/usr/share/zoneinfo/${BASH_REMATCH[1]}" ]]; then
+        printf '%s' "${BASH_REMATCH[1]}" > "$TIMEZONE_GUESS"
+    fi
+}
+
 step_timezone() {
-    show_banner
-    set_status "Timezone Configuration"
-
-    # Try auto-detect via IP geolocation
-    local detected=""
-    detected=$(curl -s --max-time 5 https://ipapi.co/timezone 2>/dev/null || true)
-
-    if [[ "$detected" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] && [[ -f "/usr/share/zoneinfo/$detected" ]]; then
-        tui_print "Detected timezone: ${detected}"
-        tui_print ""
-        if tui_yesno "Use ${detected}?"; then
-            INSTALL_TIMEZONE="$detected"
-            return 0
-        fi
-    fi
-
-    show_banner
-    set_status "Timezone Configuration"
-
-    # Build timezone list
-    local timezones=()
-    mapfile -t timezones < <(timedatectl list-timezones)
-
     local selection
-    selection=$(printf '%s\n' "${timezones[@]}" | tui_search "Timezone") || {
-        cancel_installation
-    }
-
-    if [[ -n "$selection" ]] && [[ -f "/usr/share/zoneinfo/$selection" ]]; then
-        INSTALL_TIMEZONE="$selection"
-    else
-        INSTALL_TIMEZONE="UTC"
+    if [[ -z "$INSTALL_TIMEZONE" ]]; then
+        INSTALL_TIMEZONE=$(cat "$TIMEZONE_GUESS" 2>/dev/null || true)
     fi
+    tui_screen "Timezone"
+    selection=$(timedatectl list-timezones | tui_search "${INSTALL_TIMEZONE:-UTC}") || return $?
+    [[ -f "/usr/share/zoneinfo/$selection" ]] || selection=UTC
+    INSTALL_TIMEZONE="$selection"
 }
 
-# ============================================================================
-# Step 5: Hostname
-# ============================================================================
-step_hostname() {
+clock_is_synchronized() {
+    [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]
+}
+
+# A wrong clock breaks HTTPS and package signatures, so without network time
+# the user confirms it before anything is written.
+confirm_install_clock() {
+    clock_is_synchronized && return "$STEP_SKIP"
+    local status value zone="${INSTALL_TIMEZONE:-UTC}"
     while true; do
-        show_banner
-        set_status "Hostname"
-
-        INSTALL_HOSTNAME=$(tui_input "Hostname" "hyprflux") || cancel_installation
-
-        # Strip leading/trailing whitespace (gum may add spaces)
-        INSTALL_HOSTNAME="${INSTALL_HOSTNAME#"${INSTALL_HOSTNAME%%[![:space:]]*}"}"
-        INSTALL_HOSTNAME="${INSTALL_HOSTNAME%"${INSTALL_HOSTNAME##*[![:space:]]}"}"
-
-        [[ -z "$INSTALL_HOSTNAME" ]] && INSTALL_HOSTNAME="hyprflux"
-
-        if validate_hostname "$INSTALL_HOSTNAME"; then
-            break
+        tui_screen "Is this time correct?" "$(TZ="$zone" date '+%A %d %B %Y, %H:%M')"
+        status=0
+        tui_confirm "Yes" "No, change it" || status=$?
+        (( status == 1 )) || return "$status"
+        tui_screen "Date and time" "Format: YYYY-MM-DD HH:MM"
+        value=$(tui_input "" "$(TZ="$zone" date '+%Y-%m-%d %H:%M')") || { status=$?; (( status == TUI_CANCEL )) && return "$status"; continue; }
+        if [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]] \
+            && TZ="$zone" date -s "$value" &>/dev/null; then
+            hwclock --systohc 2>/dev/null || true
+        else
+            tui_error "Not a valid date and time."
         fi
-
-        tui_error "Invalid hostname. Use only letters, numbers, and hyphens. Must start with a letter."
     done
 }
 
-# ============================================================================
-# Step 6: User Account
-# ============================================================================
-step_user() {
-    # Username
+step_hostname() {
+    local value="$INSTALL_HOSTNAME"
+    [[ "$value" != hyprflux ]] || value=""
     while true; do
-        show_banner
-        set_status "User Account"
+        tui_screen "Computer name"
+        value=$(tui_input "hyprflux" "$value") || return $?
+        value="${value//[[:space:]]/}"
+        if validate_hostname "$value"; then INSTALL_HOSTNAME="$value"; return 0; fi
+        tui_error "Use letters, numbers and hyphens. Start with a letter."
+    done
+}
 
-        INSTALL_USERNAME=$(tui_input "Username" "") || cancel_installation
+step_username() {
+    local value="$INSTALL_USERNAME"
+    while true; do
+        tui_screen "Username"
+        value=$(tui_input "" "$value") || return $?
+        if validate_username "$value"; then INSTALL_USERNAME="$value"; return 0; fi
+        if [[ "$value" =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; then
+            tui_error "This name is reserved."
+        else
+            tui_error "Use lowercase letters, numbers, _ and -. Start with a letter."
+        fi
+    done
+}
 
-        if [[ -z "$INSTALL_USERNAME" ]]; then
-            tui_error "Username cannot be empty."
+step_password() {
+    local first second status
+    while true; do
+        tui_screen "Password" "For ${INSTALL_USERNAME} and root."
+        first=$(tui_password) || return $?
+        if ! validate_password "$first"; then
+            tui_error "The password cannot be empty or contain a colon."
             continue
         fi
-
-        if validate_username "$INSTALL_USERNAME"; then
-            break
-        fi
-
-        tui_error "Invalid username. Lowercase letters, numbers, underscores, hyphens only."
-    done
-
-    # Password
-    while true; do
-        show_banner
-        set_status "Set your password"
-
-        local pass1 pass2
-        pass1=$(tui_password "Password") || cancel_installation
-        pass2=$(tui_password "Confirm") || cancel_installation
-
-        if [[ "$pass1" == "$pass2" ]]; then
-            if validate_password "$pass1"; then
-                INSTALL_PASSWORD="$pass1"
-                break
-            fi
-            tui_error "Password cannot be empty or contain ':'."
-        else
-            tui_error "Passwords do not match. Try again."
-        fi
+        tui_screen "Repeat password"
+        status=0
+        second=$(tui_password) || status=$?
+        (( status != TUI_CANCEL )) || return "$status"
+        (( status == 0 )) || continue
+        if [[ "$first" == "$second" ]]; then INSTALL_PASSWORD="$first"; return 0; fi
+        tui_error "The passwords do not match."
     done
 }
 
-# ============================================================================
-# Step 7: Disk Setup
-# ============================================================================
 step_graphics() {
-    [[ "$INSTALL_HAS_NVIDIA" == yes ]] || return 0
-    show_banner
-    set_status "NVIDIA driver selection"
-    lspci -nn | grep -Ei 'VGA|3D|Display' || true
-    tui_print "Current NVIDIA open drivers support Turing / GTX 16 / RTX and newer."
-    tui_print "GTX 10 and older need legacy drivers, not the current NVIDIA package."
-    tui_print "Nouveau/Mesa is available, but performance and Hyprland support vary."
-    local choice
-    choice=$(tui_menu "Choose the driver appropriate for your GPU:" \
-        "NVIDIA open (Turing / GTX 16 / RTX or newer only)" \
-        "Nouveau / Mesa (legacy GPU or recovery)" \
-        "Cancel installation") || exit 0
-    case "$choice" in
-        "NVIDIA open"*) INSTALL_NVIDIA_DRIVER=open ;;
-        "Nouveau"*) INSTALL_NVIDIA_DRIVER=nouveau ;;
-        *) exit 0 ;;
-    esac
+    [[ "$INSTALL_HAS_NVIDIA" == yes ]] || return "$STEP_SKIP"
+    local choice open="NVIDIA    GTX 16, RTX and newer" nouveau="Nouveau   older cards" gpu selected=""
+    gpu=$(lspci 2>/dev/null | grep -Ei 'VGA|3D|Display' | grep -i nvidia | head -n 1 | sed 's/^[^:]*:[^:]*: //' || true)
+    if [[ "$_GRAPHICS_CHOSEN" == nouveau ]]; then selected="$nouveau"; fi
+    tui_screen "Graphics driver" "$gpu"
+    choice=$(tui_menu "$selected" \
+        "$open" "$nouveau") || return $?
+    if [[ "$choice" == "$open" ]]; then INSTALL_NVIDIA_DRIVER=open; else INSTALL_NVIDIA_DRIVER=nouveau; fi
+    _GRAPHICS_CHOSEN="$INSTALL_NVIDIA_DRIVER"
+}
+_GRAPHICS_CHOSEN=""
+
+# Root footprint of the selected profile plus the 1 GiB EFI partition.
+required_disk_gib() {
+    if [[ "$INSTALL_PROFILE" == full ]]; then echo 33; else echo 26; fi
 }
 
-step_disk_auto() {
-    INSTALL_RESELECT_DISK=false
-    show_banner
-    set_status "Disk Setup (Automatic)"
+readonly MANUAL_LABEL="Partition manually"
 
-    # Never offer the device the live ISO is running from — wiping it would
-    # kill the installer mid-flight. Derived from the archiso boot mount.
-    local disk_list=()
-    while IFS= read -r line; do
-        local dev size model
-        dev=$(printf '%s' "$line" | awk '{print $1}')
-        size=$(printf '%s' "$line" | awk '{print $2}')
-        model=$(printf '%s' "$line" | awk '{$1=$2=""; sub(/^[[:space:]]+/, ""); print}')
-        [[ -z "$dev" ]] && continue
-        disk_is_installable "$dev" || continue
-        disk_list+=("$dev ($size) ${model:-Unknown}")
-    done < <(lsblk -d -p -n -o NAME,SIZE,MODEL 2>/dev/null | grep -v -E 'loop|sr|rom|boot')
+step_disk() {
+    local rows dev size model selected selection bytes gib required tried="$INSTALL_DISK"
+    required=$(required_disk_gib)
+    while true; do
+        rows=() selected=""
+        # Never offer the device the live ISO is running from.
+        while read -r dev size model; do
+            [[ -n "$dev" ]] && disk_is_installable "$dev" || continue
+            rows+=("$(printf '%-14s %8s   %s' "$dev" "$size" "${model:-Disk}")")
+            if [[ "$dev" == "$tried" ]]; then selected="${rows[-1]}"; fi
+        done < <(lsblk -d -p -n -o NAME,SIZE,MODEL 2>/dev/null \
+            | grep -Ev '^/dev/(loop|sr|fd|ram|zram|[^ ]*(boot|rpmb)[0-9]*)')
+        if [[ "$INSTALL_LAYOUT" == manual && -z "$tried" ]]; then selected="$MANUAL_LABEL"; fi
 
-    if [[ ${#disk_list[@]} -eq 0 ]]; then
-        die "No unused writable disks found. Inspect lsblk and swapon --show; mounted/live-media disks are excluded."
-    fi
-
-    # Warn (not abort) when the chosen disk looks too small for HyprFlux.
-    # Parse size strings like "119.2G", "512M" down to GiB.
-    local warn_dev disk_size_gib=0
-    for line in "${disk_list[@]}"; do
-        warn_dev=$(printf '%s' "$line" | awk '{print $1}')
-        local dsz
-        dsz=$(printf '%s' "$line" | awk '{print $2}')
-        case "$dsz" in
-            *T)  disk_size_gib=$(awk -v v="${dsz%T}" 'BEGIN { printf "%d", v*1024 }') ;;
-            *G)  disk_size_gib=$(awk -v v="${dsz%G}" 'BEGIN { printf "%d", v }') ;;
-            *M)  disk_size_gib=$(awk -v v="${dsz%M}" 'BEGIN { printf "%d", v/1024 }') ;;
-        esac
-        if (( disk_size_gib > 0 && disk_size_gib < 25 )); then
-            log_warn "Disk ${warn_dev} is only ~${disk_size_gib} GiB — HyprFlux needs ~25 GiB+."
+        if (( ${#rows[@]} > 0 )); then
+            tui_screen "Where should HyprFlux be installed?"
+            rows+=("")
+        else
+            tui_screen "No free disk found" "Disks that are in use are not listed."
         fi
+        selection=$(tui_menu "$selected" "${rows[@]}" "$MANUAL_LABEL") || return $?
+
+        if [[ "$selection" == "$MANUAL_LABEL" ]]; then
+            INSTALL_LAYOUT=manual INSTALL_DISK="" USE_SWAP=false SWAP_SIZE=0
+            return 0
+        fi
+        dev=${selection%% *} tried=${selection%% *}
+        if ! disk_is_installable "$dev"; then
+            tui_error "${dev} is in use or read-only."
+            continue
+        fi
+        if ! bytes=$(blockdev --getsize64 "$dev" 2>/dev/null); then
+            tui_error "Could not read the size of ${dev}."
+            continue
+        fi
+        gib=$((bytes / 1024 / 1024 / 1024))
+        if (( gib < required )); then
+            tui_error "${dev} has ${gib} GiB. HyprFlux needs at least ${required} GiB."
+            continue
+        fi
+        INSTALL_LAYOUT=automatic INSTALL_DISK="$dev"
+        INSTALL_DISK_GIB=$gib INSTALL_DISK_LABEL="$(tr -s ' ' <<< "${selection#"$dev"}")"
+        INSTALL_DISK_LABEL="${INSTALL_DISK_LABEL# }"
+        # A smaller disk may no longer fit the swap chosen earlier.
+        if (( SWAP_SIZE > gib - required )); then USE_SWAP=false SWAP_SIZE=0; fi
+        return 0
     done
-    unset warn_dev disk_size_gib dsz
+}
 
-    printf '%s%sWARNING: The selected disk will be completely erased!%s\n\n' "$PAD" "${RED}" "${RESET}"
-
-    local selection
-    selection=$(tui_menu "Select disk:" "${disk_list[@]}") || { INSTALL_RESELECT_DISK=true; return 0; }
-
-    INSTALL_DISK=$(printf '%s' "$selection" | awk '{print $1}')
-
-    # Validate disk capacity up front so a too-small disk returns to the disk
-    # menu instead of aborting the installer. The chosen profile requires its
-    # root footprint plus the 1 GiB EFI partition.
-    local minimum_root_gib=25
-    [[ "$INSTALL_PROFILE" == full ]] && minimum_root_gib=32
-    local base_required_gib=$((minimum_root_gib + 1))
-    local disk_bytes disk_gib
-    disk_is_installable "$INSTALL_DISK" \
-        || { tui_error "Disk is mounted, read-only, or contains live media: ${INSTALL_DISK}"; INSTALL_RESELECT_DISK=true; return 0; }
-    disk_bytes=$(blockdev --getsize64 "$INSTALL_DISK" 2>/dev/null) \
-        || { tui_error "Could not read the size of ${INSTALL_DISK}. Select another disk."; INSTALL_RESELECT_DISK=true; return 0; }
-    disk_gib=$((disk_bytes / 1024 / 1024 / 1024))
-    if (( disk_bytes < base_required_gib * 1024 * 1024 * 1024 )); then
-        tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB. The ${INSTALL_PROFILE} profile needs at least ${base_required_gib} GiB (including the 1 GiB EFI partition). Select a larger disk or use Manual partitioning."
-        INSTALL_RESELECT_DISK=true
-        return 0
+step_swap() {
+    [[ "$INSTALL_LAYOUT" == automatic ]] || return "$STEP_SKIP"
+    local maximum=$(( INSTALL_DISK_GIB - $(required_disk_gib) )) size selection selected status
+    if (( maximum <= 0 )); then
+        USE_SWAP=false SWAP_SIZE=0
+        return "$STEP_SKIP"
     fi
-
-    # Confirmation
-    show_banner
-    set_status "Confirm Disk"
-    printf '%s%sAll data on %s will be destroyed!%s\n\n' "$PAD" "${RED}" "$INSTALL_DISK" "${RESET}"
-    local confirm
-    confirm=$(tui_input "Type 'yes' to confirm" "") || { INSTALL_RESELECT_DISK=true; return 0; }
-    if [[ "$confirm" != "yes" ]]; then
-        INSTALL_RESELECT_DISK=true
-        return 0
-    fi
-
-    # Swap (re-prompt until the swap size fits the selected disk)
-    show_banner
-    set_status "Swap Configuration"
-    USE_SWAP=false
-    SWAP_SIZE=0
-    local swap_gib=0 max_swap_gib=$((disk_gib - base_required_gib))
-    tui_print "Swap is recommended for systems with less than 16GB RAM."
-    tui_print ""
-    if (( max_swap_gib <= 0 )); then
-        tui_print "No room for swap beyond the ${base_required_gib} GiB profile requirement; continuing without swap."
-    elif tui_yesno "Create a swap partition?"; then
-        local swap_input
-        while true; do
-            if ! swap_input=$(tui_input "Swap size (GB)" "4"); then
-                USE_SWAP=false
-                SWAP_SIZE=0
-                swap_gib=0
-                break
-            fi
-            [[ -z "$swap_input" ]] && swap_input="4"
-            if ! [[ "$swap_input" =~ ^[1-9][0-9]{0,3}$ ]]; then
-                tui_error "Invalid swap size '${swap_input}' — enter a positive number (e.g. 4, 8, 16)."
-                continue
-            fi
-            if (( swap_input > max_swap_gib )); then
-                tui_error "Disk ${INSTALL_DISK} is ${disk_gib} GiB and can fit at most ${max_swap_gib} GiB of swap for the ${INSTALL_PROFILE} profile. Enter ${max_swap_gib} or less, or cancel to continue without swap."
-                continue
-            fi
-            SWAP_SIZE="$swap_input"
-            USE_SWAP=true
-            swap_gib=$((10#$SWAP_SIZE))
-            break
+    while true; do
+        local -a rows=("No swap")
+        for size in 2 4 8 16 32; do
+            if (( size <= maximum )); then rows+=("${size} GB"); fi
         done
-    fi
+        rows+=("Other size")
+        if [[ "$USE_SWAP" == true ]]; then selected="${SWAP_SIZE} GB"
+        elif [[ "$_SWAP_ANSWERED" == yes ]]; then selected="No swap"
+        else selected="4 GB"; fi
+        tui_screen "Swap" "Recommended below 16 GB of memory."
+        selection=$(tui_menu "$selected" "${rows[@]}") || return $?
+        case "$selection" in
+            "No swap") USE_SWAP=false SWAP_SIZE=0 _SWAP_ANSWERED=yes; return 0 ;;
+            "Other size")
+                tui_screen "Swap size in GB" "Up to ${maximum}."
+                selection=$(tui_input) || { status=$?; (( status == TUI_CANCEL )) && return "$status"; continue; } ;;
+        esac
+        size=${selection% GB}
+        if ! [[ "$size" =~ ^[1-9][0-9]{0,3}$ ]] || (( size > maximum )); then
+            tui_error "Enter a number from 1 to ${maximum}."
+            continue
+        fi
+        USE_SWAP=true SWAP_SIZE="$size" _SWAP_ANSWERED=yes
+        return 0
+    done
+}
+_SWAP_ANSWERED=no
 
-    # Partitioning -- use progress display for all disk ops
+# Last stop before the disk is touched: every answer can be opened and changed.
+step_review() {
+    local choice disk swap step status selected="Install" step_label="$TUI_STEP"
+    while true; do
+        if [[ "$INSTALL_LAYOUT" == manual ]]; then
+            disk="Manual" swap=""
+        else
+            disk="${INSTALL_DISK}   ${INSTALL_DISK_LABEL}" swap="None"
+            if [[ "$USE_SWAP" == true ]]; then swap="${SWAP_SIZE} GB"; fi
+        fi
+        local -a rows=(
+            "Timezone   ${INSTALL_TIMEZONE}"
+            "Computer   ${INSTALL_HOSTNAME}"
+            "Username   ${INSTALL_USERNAME}"
+            "Password   ••••••••"
+        )
+        if [[ "$INSTALL_HAS_NVIDIA" == yes ]]; then
+            if [[ "$INSTALL_NVIDIA_DRIVER" == open ]]; then rows+=("Graphics   NVIDIA"); else rows+=("Graphics   Nouveau"); fi
+        fi
+        rows+=("Disk       ${disk}")
+        if [[ -n "$swap" ]]; then rows+=("Swap       ${swap}"); fi
+
+        tui_screen "Ready to install"
+        choice=$(tui_menu "$selected" "${rows[@]}" "" "Install") || return $?
+        case "$choice" in
+            Timezone*) step=step_timezone ;;
+            Computer*) step=step_hostname ;;
+            Username*) step=step_username ;;
+            Password*) step=step_password ;;
+            Graphics*) step=step_graphics ;;
+            Disk*) step=step_disk ;;
+            Swap*) step=step_swap ;;
+            Install)
+                [[ "$INSTALL_LAYOUT" == automatic ]] || return 0
+                step=confirm_erase ;;
+        esac
+        status=0
+        TUI_STEP=""
+        "$step" || status=$?
+        TUI_STEP="$step_label"
+        (( status != TUI_CANCEL )) || return "$status"
+        if [[ "$step" == confirm_erase ]] && (( status == 0 )); then return 0; fi
+    done
+}
+
+confirm_erase() {
+    tui_screen "Erase ${INSTALL_DISK}?" "${INSTALL_DISK_LABEL}" "Everything on this disk will be lost."
+    tui_confirm "Yes, erase" "No, go back" no
+}
+
+run_wizard() {
+    local -a steps=(step_welcome step_timezone)
+    if ! clock_is_synchronized; then steps+=(confirm_install_clock); fi
+    steps+=(step_hostname step_username step_password)
+    if [[ "$INSTALL_HAS_NVIDIA" == yes ]]; then steps+=(step_graphics); fi
+    steps+=(step_disk step_swap step_review)
+    local position=0 direction=1 status
+    while (( position < ${#steps[@]} )); do
+        TUI_STEP=""
+        if (( position > 0 )); then TUI_STEP="${position}/$((${#steps[@]} - 1))"; fi
+        status=0
+        "${steps[$position]}" || status=$?
+        case "$status" in
+            0) direction=1 ;;
+            "$TUI_BACK") direction=-1 ;;
+            "$STEP_SKIP") ;;
+            *) cancel_installation ;;
+        esac
+        position=$((position + direction))
+        (( position >= 0 )) || position=0
+    done
+    TUI_STEP=""
+}
+
+# ============================================================================
+# Disk Setup
+# ============================================================================
+partition_disk() {
+    # The answers may be minutes old. Check the disk again right before erasing.
+    local minimum_root_gib=$(( $(required_disk_gib) - 1 )) disk_bytes swap_gib=0
+    disk_is_installable "$INSTALL_DISK" \
+        || die "${INSTALL_DISK} is mounted, read-only, or contains live media."
+    disk_bytes=$(blockdev --getsize64 "$INSTALL_DISK" 2>/dev/null) \
+        || die "Could not read the size of ${INSTALL_DISK}."
+    if [[ "$USE_SWAP" == true ]]; then swap_gib=$((10#$SWAP_SIZE)); fi
+    (( disk_bytes >= (minimum_root_gib + swap_gib + 1) * 1024 * 1024 * 1024 )) \
+        || die "${INSTALL_DISK} is too small for this installation."
+
     local part_prefix
     part_prefix=$(get_part_prefix "$INSTALL_DISK")
 
-    if (( disk_bytes < (minimum_root_gib + swap_gib + 1) * 1024 * 1024 * 1024 )); then
-        tui_error "Disk ${INSTALL_DISK} is too small for ${SWAP_SIZE} GiB of swap with the ${INSTALL_PROFILE} profile. Select a larger disk or a smaller swap size."
-        INSTALL_RESELECT_DISK=true
-        return 0
-    fi
-
-    start_progress "Partitioning ${INSTALL_DISK}..."
+    start_progress "Preparing disk" 0 1
 
     set +e
     (
@@ -509,7 +526,7 @@ step_disk_auto() {
     unset _pdev _w
 
     # Format partitions with progress
-    start_progress "Formatting partitions..."
+    start_progress "Preparing disk" 1 2
 
     set +e
     (
@@ -537,7 +554,7 @@ step_disk_auto() {
     fi
 
     # Mount partitions with progress
-    start_progress "Mounting partitions..."
+    start_progress "Preparing disk" 2 3
 
     set +e
     (
@@ -567,50 +584,29 @@ step_disk_auto() {
     if [[ $mnt_status -ne 0 ]]; then
         die "Failed to mount partitions."
     fi
-
-    show_banner
     log_ok "Disk setup complete. Partitions mounted at $MOUNT_POINT"
-    tui_wait "" 1
 }
 
 step_disk_manual() {
-    show_banner
-    set_status "Disk Setup (Manual)"
-
-    if [[ "$INSTALL_BOOT_MODE" == "uefi" ]]; then
-        tui_print_bold "UEFI Mode Detected"
-        tui_print ""
-        tui_print "Please create and mount these partitions:"
-        tui_print ""
-        tui_print "  EFI:  >= 512MB  -> mkfs.vfat -F 32 /dev/XXX"
-        tui_print "  Swap: optional  -> mkswap /dev/XXX && swapon /dev/XXX"
-        tui_print "  Root: remaining -> mkfs.ext4 /dev/XXX"
-        tui_print ""
-        tui_print "Mount: Root -> $MOUNT_POINT, EFI -> $MOUNT_POINT/boot"
+    local -a guide=(
+        "Create and mount these, then type exit:"
+        ""
+        "  root   ext4, 33 GiB or more    ${MOUNT_POINT}"
+    )
+    if [[ "$INSTALL_BOOT_MODE" == uefi ]]; then
+        guide+=("  EFI    FAT32, 512 MiB or more  ${MOUNT_POINT}/boot")
     else
-        tui_print_bold "BIOS/Legacy Mode Detected"
-        tui_print ""
-        tui_print "Please create and mount these partitions:"
-        tui_print ""
-        tui_print "  BIOS boot: 1MB (GPT only)"
-        tui_print "  Swap: optional  -> mkswap /dev/XXX && swapon /dev/XXX"
-        tui_print "  Root: remaining -> mkfs.ext4 /dev/XXX"
-        tui_print ""
-        tui_print "Mount: Root -> $MOUNT_POINT"
+        guide+=("  BIOS boot   1 MiB, type ef02, GPT disks only")
     fi
-    tui_print ""
-    tui_print "Commands: lsblk, cfdisk, fdisk, parted"
-    tui_print ""
-    printf '%s%sPress Enter to drop to shell...%s' "$PAD" "${DIM}" "${RESET}"
-    printf '%s' "${ANSI_SHOW_CURSOR}"
-    read -r < /dev/tty
-
+    guide+=("  swap   optional                swapon")
+    tui_screen "Partition manually" "${guide[@]}"
+    tui_button "Open shell" || cancel_installation
     mkdir -p "$MOUNT_POINT"
-
+    # Keep the guide on screen above the prompt.
+    tui_draw
+    printf '%s' "${ANSI_SHOW_CURSOR}"
     bash || true
     printf '%s' "${ANSI_HIDE_CURSOR}"
-
-    show_banner
 
     if ! mountpoint -q "$MOUNT_POINT"; then
         die "$MOUNT_POINT is not mounted! Cannot continue."
@@ -648,52 +644,9 @@ step_disk_manual() {
     log_ok "Partitions verified."
 }
 
-step_disk() {
-    while true; do
-        show_banner
-        set_status "Disk Setup"
-
-        local mode
-        mode=$(tui_menu "Disk Partitioning:" \
-            "Automatic (wipe entire disk)" \
-            "Manual (partition yourself)") || cancel_installation
-
-        case "$mode" in
-            "Automatic"*)
-                step_disk_auto
-                if [[ "${INSTALL_RESELECT_DISK:-false}" == true ]]; then continue; fi
-                ;;
-            "Manual"*)
-                step_disk_manual
-                ;;
-            *) cancel_installation ;;
-        esac
-        return 0
-    done
-}
-
 # ============================================================================
 # Step 8: Install Base System (pacstrap)
 # ============================================================================
-confirm_install_clock() {
-    while [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ]]; do
-        show_banner
-        set_status "Check system date before installation"
-        tui_print "Current UTC time: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-        tui_print "Network time is not synchronized. Incorrect time breaks HTTPS and package signatures."
-        local choice
-        choice=$(tui_menu "Confirm the displayed date/time or correct it before any disk changes:" \
-            "Use displayed time (only if correct)" "Retry network time" \
-            "Open shell to correct time" "Cancel installation") || cancel_installation
-        case "$choice" in
-            "Use displayed"*) return 0 ;;
-            "Retry"*) timedatectl set-ntp true || true; tui_wait "Waiting for network time..." 5 ;;
-            "Open shell"*) bash || true ;;
-            *) cancel_installation ;;
-        esac
-    done
-}
-
 configure_live_offline_pacman() {
     cat > /etc/pacman.conf <<'PACMAN_EOF'
 [options]
@@ -736,11 +689,10 @@ prepare_installation() {
     if offline_package_cache_available; then
         offline_cache=true
     fi
-    confirm_install_clock
     local preflight_attempt=0
     while true; do
         preflight_attempt=$((preflight_attempt + 1))
-        start_progress "Checking package signing keys before base installation..."
+        start_progress "Preparing packages" 3 4
         local ready=false
         if [[ "$offline_cache" == true ]]; then
             configure_live_offline_pacman >> "$PROGRESS_LOG" 2>&1
@@ -761,19 +713,20 @@ prepare_installation() {
             return 0
         fi
         if (( preflight_attempt < 2 )); then
-            log_warn "Signing-key preflight failed; retrying automatically..."
+            log_warn "Signing-key preflight failed; retrying automatically."
             sleep 2
             continue
         fi
-        show_banner
         log_warn "Signing-key preflight failed or timed out before base installation."
         local choice
-        choice=$(tui_menu "Check connectivity and date/time. Logs: ${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}" \
-            "Retry preflight" "Open shell" "Cancel installation") || cancel_installation
+        tui_screen "Package keys could not be prepared" "Logs: ${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}"
+        choice=$(TUI_ESC_LABEL=quit; tui_menu "" "Try again" "Check the clock" "Open shell" "Quit") \
+            || cancel_installation
+        preflight_attempt=0
         case "$choice" in
-            "Retry"*) preflight_attempt=0; confirm_install_clock ;;
-            "Open shell"*) bash || true; preflight_attempt=0; confirm_install_clock ;;
-            *) cancel_installation ;;
+            "Check"*) confirm_install_clock || true ;;
+            "Open"*) clear; bash || true ;;
+            "Quit") cancel_installation ;;
         esac
     done
 }
@@ -799,7 +752,7 @@ step_base_install() {
     )
 
     # --- Phase 1: Optimize mirrors ---
-    start_progress "Finding fastest mirrors..."
+    start_progress "Preparing packages" 4 5
 
     if [[ "${MIRRORS_REFRESHED:-false}" == true ]]; then
         printf '==> Reusing mirrors prepared by preflight.\n' >> "$PROGRESS_LOG" 2>&1
@@ -818,7 +771,7 @@ step_base_install() {
 
     # Seed the target cache, not the RAM-backed live overlay. This cache remains
     # available to pacstrap and all later upstream HyprFlux pacman transactions.
-    start_progress "Preparing ISO package cache..."
+    start_progress "Preparing packages" 5 12
     local offline_cache=false
     if offline_package_cache_available; then
         offline_cache=true
@@ -859,13 +812,13 @@ step_base_install() {
 
         if [[ $retry_count -gt 1 && "$offline_cache" != true ]]; then
             # Refresh mirrors between retries
-            start_progress "Refreshing mirrors (attempt ${retry_count}/${max_retries})..."
+            start_progress "Refreshing mirrors" 12
             refresh_mirrors >> "$PROGRESS_LOG" 2>&1
             cp /etc/pacman.d/mirrorlist "${MOUNT_POINT}/etc/pacman.d/mirrorlist"
             stop_progress
         fi
 
-        start_progress "Installing base system (attempt ${retry_count}/${max_retries})..."
+        start_progress "Installing base system" 12 32
 
         set +e
         if [[ "$offline_cache" == true ]]; then
@@ -884,34 +837,22 @@ step_base_install() {
         fi
 
         if [[ $retry_count -lt $max_retries ]]; then
-            show_banner
             log_warn "pacstrap failed (attempt ${retry_count}/${max_retries})."
-            tui_wait "Retrying in 5 seconds..." 5
+            sleep 5
         fi
     done
 
     if [[ "$pacstrap_success" != true ]]; then
-        show_banner
-        log_error "pacstrap failed after ${max_retries} attempts!"
-        tui_print ""
-        tui_print "Possible solutions:"
         if [[ "$offline_cache" == true ]]; then
-            tui_print "  1. The ISO offline package cache may be incomplete or corrupt"
-            tui_print "  2. Rebuild the ISO with a complete cached package set"
-            tui_print "  3. Run manually: pacstrap $MOUNT_POINT base linux linux-firmware"
-            die "pacstrap failed using the offline ISO cache!"
+            die "The base system could not be installed from the ISO." \
+                "The ISO may be damaged. Check its SHA256 and write the USB drive again."
         fi
-        tui_print "  1. Check your internet connection"
-        tui_print "  2. Try again later (mirrors may be overloaded)"
-        tui_print "  3. Run manually: pacstrap -K $MOUNT_POINT base linux linux-firmware"
-        die "pacstrap failed! Check your internet connection and try again."
+        die "The base system could not be installed." "Check the internet connection and try again."
     fi
 
     # --- Phase 3: Generate fstab ---
     # Overwrite (not append): a stale fstab from a failed earlier run would
     # otherwise produce duplicate mount entries.
-    show_banner
-    set_status "Generating fstab..."
     rm -f "${MOUNT_POINT}/etc/fstab"
     genfstab -U "$MOUNT_POINT" > "${MOUNT_POINT}/etc/fstab" || die "Could not generate fstab."
     if [[ ! -s "${MOUNT_POINT}/etc/fstab" ]]; then
@@ -927,14 +868,13 @@ step_base_install() {
         mkdir -p "${MOUNT_POINT}/var/log/hyprflux"
         cp /var/log/hyprflux-hardware.json "${MOUNT_POINT}/var/log/hyprflux/live-hardware.json"
     fi
-    tui_wait "" 1
 }
 
 # ============================================================================
 # Step 9: Configure Base System (arch-chroot)
 # ============================================================================
 step_configure_system() {
-    start_progress "Configuring system..."
+    start_progress "Configuring system" 32 40
 
     set +e
     (
@@ -1181,10 +1121,7 @@ LSB_RELEASE_EOF
     if [[ $config_status -ne 0 ]]; then
         die "System configuration failed. Check the log for details."
     fi
-
-    show_banner
     log_ok "System configured successfully."
-    tui_wait "" 1
 }
 
 # ============================================================================
@@ -1211,7 +1148,7 @@ step_install_hyprflux() {
     fi
 
     # Clone the merged HyprFlux repository (base-installer + base-dots inside)
-    start_progress "Cloning HyprFlux repository..."
+    start_progress "Installing HyprFlux" 40 41
 
     set +e
     (
@@ -1285,9 +1222,9 @@ step_install_hyprflux() {
 
     printf 'HYPRFLUX_REF=%s\n' "$HYPRFLUX_REF" > "${MOUNT_POINT}/etc/hyprflux-install-release"
 
-    show_banner
-    tui_spinner "Setting file permissions..." arch-chroot "$MOUNT_POINT" chown -R \
+    run_with_progress "Installing HyprFlux" 41 41 arch-chroot "$MOUNT_POINT" chown -R \
         "${INSTALL_USERNAME}:${INSTALL_USERNAME}" "/home/${INSTALL_USERNAME}"
+    start_progress "Installing HyprFlux" 41 92
 
     # Copy the chroot wrapper into the target and run it. It orchestrates:
     #   Phase A: base-installer install scripts (packages, yay, AUR, zsh...)
@@ -1319,14 +1256,6 @@ step_install_hyprflux() {
         rm -rf "${MOUNT_POINT}/opt/hyprflux/assets/hyprflux-src"
     fi
 
-    show_banner
-    set_status "Installing HyprFlux (packages, config, themes)..."
-    tui_print "This usually takes a few minutes; packages come from the ISO cache."
-    tui_print "Live progress is shown below; full log saved to ~/HyprFlux/logs/iso-wrapper.log"
-    tui_print ""
-
-    start_progress "Installing HyprFlux..."
-
     if [[ -s "$wrapper_log" ]]; then
         local previous_log
         previous_log=$(mktemp "${wrapper_log}.previous.XXXXXX")
@@ -1349,19 +1278,9 @@ step_install_hyprflux() {
         "/home/${INSTALL_USERNAME}/HyprFlux/logs/iso-wrapper.log"
 
     if [[ $wrapper_status -ne 0 ]]; then
-        show_banner
-        local failure_detail
-        failure_detail=$(grep -aE '^\[ERROR\]|^\[WARN\]|^error:' "$wrapper_log" 2>/dev/null | tail -5 || true)
-        if [[ -n "$failure_detail" ]]; then
-            tui_error "HyprFlux installation failed (exit ${wrapper_status}).
-
-${failure_detail}
-
-Full log: ${wrapper_log}"
-        else
-            tui_error "HyprFlux installation failed (exit ${wrapper_status}). Full log: ${wrapper_log}"
-        fi
-        die "HyprFlux installation failed. See ${wrapper_log}"
+        local -a failure_detail=()
+        mapfile -t failure_detail < <(grep -aE '^\[ERROR\]|^\[WARN\]|^error:' "$wrapper_log" 2>/dev/null | tail -5)
+        die "HyprFlux could not be installed (exit ${wrapper_status})." "${failure_detail[@]}" "" "Full log: ${wrapper_log}"
     fi
 
     if [[ -f "${MOUNT_POINT}/etc/pacman.conf.hyprflux-online" ]]; then
@@ -1387,7 +1306,7 @@ Full log: ${wrapper_log}"
     # regardless of intermediate package/module rebuilds. Run inside the same
     # centered progress screen so mkinitcpio/GRUB output never breaks the layout.
     local initramfs_log initramfs_status=0
-    start_progress "Enforcing bootable initramfs..."
+    start_progress "Building boot image" 92 97
     initramfs_log="$PROGRESS_LOG"
     {
         arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh &&
@@ -1397,14 +1316,11 @@ Full log: ${wrapper_log}"
     } >> "$initramfs_log" 2>&1 || initramfs_status=$?
     stop_progress
     if (( initramfs_status != 0 )); then
-        show_banner
-        set_status "Bootable initramfs enforcement failed"
-        log_error "Could not build/verify bootable initramfs (exit ${initramfs_status})."
-        tail -15 "$initramfs_log" 2>/dev/null | while IFS= read -r _line; do log_cmd "$_line"; done
-        die "Enforcing bootable initramfs failed. See ${initramfs_log}"
+        local -a initramfs_detail=()
+        mapfile -t initramfs_detail < <(tail -n 8 "$initramfs_log" 2>/dev/null)
+        die "The boot image could not be built (exit ${initramfs_status})." "${initramfs_detail[@]}" "" "Full log: ${initramfs_log}"
     fi
-    show_banner
-    set_status "Verifying bootable initramfs..."
+    start_progress "Checking the installation" 97 98
 
     _initrd_listing=$(lsinitcpio "${MOUNT_POINT}/boot/initramfs-linux.img" 2>/dev/null) \
         || die "Could not inspect the rebuilt initramfs."
@@ -1432,14 +1348,11 @@ Full log: ${wrapper_log}"
     rm -rf "$_initrd_verify_dir"
     unset _initrd_verify_dir _initrd_systemctl
     log_ok "Initramfs systemctl verified as the real ELF binary."
-    tui_wait "" 1
 
     # Bootability verification BEFORE the user reboots — the #1 cause of the
     # post-install emergency mode is a root device the kernel can't find.
     # Check all three links in the chain: grub.cfg root= UUID, the real
     # partition UUID, and the disk modules inside the initramfs.
-    show_banner
-    set_status "Verifying bootability..."
     _boot_ok=true
 
     _root_uuid=$(blkid -s UUID -o value "$ROOT_PART" 2>/dev/null)
@@ -1499,14 +1412,14 @@ Common causes:
 - root locked                      -> chroot: passwd root
 DEBUG_EOF
     record_install_metrics desktop "$metrics_started" "$metrics_received" || log_warn "Could not save desktop-install timing metrics."
-    tui_wait "" 1
+    stop_progress
 }
 
 # ============================================================================
 # Step 11: Cleanup & Reboot
 # ============================================================================
 step_cleanup_reboot() {
-    show_banner
+    start_progress "Finishing" 99 100
     local profile_home="${MOUNT_POINT}/home/${INSTALL_USERNAME}"
     local archived_logs="${MOUNT_POINT}/var/log/hyprflux-installer/install-logs"
     mkdir -p "${MOUNT_POINT}/var/log/hyprflux-installer/live"
@@ -1529,11 +1442,6 @@ step_cleanup_reboot() {
     if [[ -f "${profile_home}/.config/user-dirs.dirs" ]]; then
         sed -i '/^XDG_PROJECTS_DIR=/d' "${profile_home}/.config/user-dirs.dirs"
     fi
-    if [[ -s "${MOUNT_POINT}/var/log/hyprflux-installer/missing-applications.txt" ]]; then
-        tui_warning_box "Some optional applications failed; the desktop passed validation."
-        cat "${MOUNT_POINT}/var/log/hyprflux-installer/missing-applications.txt"
-        tui_print "After login, install missing apps with: yay -S --needed <package>"
-    fi
     sync
 
     local total_elapsed=$(( SECONDS - ${INSTALL_START_SECONDS:-$SECONDS} ))
@@ -1542,41 +1450,19 @@ step_cleanup_reboot() {
     elapsed_text=$(format_duration "$total_elapsed")
     printf '%s\n' "$elapsed_text" > "${MOUNT_POINT}/var/log/hyprflux-installer/install-time.txt" 2>/dev/null || true
 
-    tui_success_box "HyprFlux Installation Complete!"
-    tui_print ""
-    tui_print "Total installation time: ${elapsed_text}"
-    tui_print ""
-
-    tui_print "Arch Linux + HyprFlux desktop have been installed."
-    tui_print ""
-    tui_print "Please:"
-    tui_print "  1. Remove the USB drive / ISO"
-    tui_print "  2. Press Enter to reboot"
-    tui_print ""
-    printf '%s%sAfter reboot:%s\n' "$PAD" "${YELLOW}" "${RESET}"
-    tui_print "  - Login with username: ${INSTALL_USERNAME}"
-    tui_print "  - SDDM starts automatically and launches Hyprland"
-    tui_print "  - First-boot setup (theme, wallpaper, pipewire) runs automatically"
-    tui_print "  - Install logs: /var/log/hyprflux-installer/install-logs"
-    tui_print "  - If anything is missing, re-run the installer from the ISO"
-    tui_print ""
-    # Let the completion screen render, and drop any buffered keystrokes left
-    # by earlier prompts so one stray newline cannot skip this screen.
-    sleep 1
-    stty sane < /dev/tty 2>/dev/null || true
-    python3 -c 'import os, termios; fd=os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY); termios.tcflush(fd, termios.TCIFLUSH); os.close(fd)' 2>/dev/null || true
-    printf '%s%sPress Enter to reboot...%s' "$PAD" "${DIM}" "${RESET}"
-    printf '%s' "${ANSI_SHOW_CURSOR}"
-    if ! read -r _reboot_confirm < /dev/tty; then
-        printf '%s' "${ANSI_HIDE_CURSOR}"
-        die "Could not read reboot confirmation from /dev/tty."
+    stop_progress
+    local missing="/var/log/hyprflux-installer/missing-applications.txt"
+    if [[ -s "${MOUNT_POINT}${missing}" ]]; then
+        tui_error "$(wc -l < "${MOUNT_POINT}${missing}") optional apps are missing. See ${missing}"
     fi
-    printf '%s' "${ANSI_HIDE_CURSOR}"
+    tui_screen "HyprFlux is installed" "Installed in ${elapsed_text}. Remove the USB drive, then reboot."
+    # Only a fresh Enter reboots: the button drops keys typed before it appeared.
+    stty sane < /dev/tty 2>/dev/null || true
+    tui_button "Reboot" || die "Could not read the reboot confirmation from /dev/tty."
 
-    show_banner
     sync
     if findmnt -R "$MOUNT_POINT" &>/dev/null; then
-        tui_spinner "Unmounting partitions..." umount -R "$MOUNT_POINT" \
+        tui_busy "Rebooting" umount -R "$MOUNT_POINT" \
             || die "Could not unmount the installed system; refusing a forced reboot."
     fi
     if findmnt -R "$MOUNT_POINT" &>/dev/null; then
@@ -1587,11 +1473,6 @@ step_cleanup_reboot() {
         die "Swap remains active; refusing a forced reboot."
     fi
     sync
-
-    show_banner
-    set_status "Rebooting..."
-    log_info "Remove installation media now!"
-    tui_wait "Rebooting in 5 seconds..." 5
 
     # The live ISO's generated shutdown ramfs can fail in initrd-cleanup and
     # loop in emergency mode after installation. Mount and swap cleanup above
@@ -1604,19 +1485,21 @@ step_cleanup_reboot() {
 # ============================================================================
 main() {
     initialize_installer
-    check_network          # Step 0
-    step_welcome           # Step 1
-    step_timezone          # Step 2
-    step_hostname          # Step 5
-    step_user              # Step 6
-    step_graphics          # Hardware-specific driver choice before touching disk
-    step_disk              # Step 7
-    INSTALL_START_SECONDS=$SECONDS
-    prepare_installation   # Bounded signing-key/clock check after disk setup, before pacstrap
-    step_base_install      # Step 8
-    step_configure_system  # Step 9
-    step_install_hyprflux  # Step 10
-    step_cleanup_reboot    # Step 11
+    check_network
+    guess_timezone 8>&- &  # Without the installer lock
+    run_wizard             # Every question; nothing is written to a disk yet
+    if [[ "$INSTALL_LAYOUT" == manual ]]; then
+        step_disk_manual
+        INSTALL_START_SECONDS=$SECONDS
+    else
+        INSTALL_START_SECONDS=$SECONDS
+        partition_disk
+    fi
+    prepare_installation   # Bounded signing-key check before pacstrap
+    step_base_install
+    step_configure_system
+    step_install_hyprflux
+    step_cleanup_reboot
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

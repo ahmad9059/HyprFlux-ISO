@@ -19,7 +19,7 @@ The ISO boots to a live Arch environment and auto-logs into `tty1`, where the Hy
 At a high level, the project includes:
 
 - an `archiso` profile with branded boot assets and live-environment configuration
-- a custom TUI installer with centered HyprFlux branding and log streaming
+- a custom TUI installer with one short question per screen, a final review and a live progress view
 - both automatic and manual partitioning flows
 - a target-system provisioning pipeline for base Arch plus HyprFlux integration
 - QEMU-based test tooling
@@ -66,7 +66,7 @@ current verification limits.
 - UEFI boot support through GRUB
 - legacy BIOS boot support through Syslinux
 - fully offline installation with an embedded pacman repository, cached HyprFlux source, wallpapers, icons, plugin git mirrors, prebuilt Neovim Lazy plugin/base46 data, tmux plugins and AUR binary packages
-- custom TUI installer with HyprFlux branding, centered layout, and progress log view
+- custom TUI installer with arrow-key navigation, going back, a review of every answer, and text scaled to the screen resolution
 - automatic and manual disk partitioning paths
 - NetworkManager-based network setup in the live environment (optional during installation)
 - root auto-login on `tty1` to launch the installer immediately
@@ -142,7 +142,7 @@ The live environment is intentionally minimal and task-focused.
 - root shell is `zsh`
 - `tty1` auto-login launches the installer via `.zlogin`
 - NetworkManager is the only network manager used in the live image
-- the TUI library handles centered layout, prompts, short spinners, and long-running progress redraws
+- the TUI library draws every screen itself (lists, search, text fields, buttons, progress) and picks a console font that fits the screen resolution
 - build-time assets such as GRUB themes and Plymouth themes can be shipped directly under `airootfs/usr/share/`
 
 ## Build Requirements

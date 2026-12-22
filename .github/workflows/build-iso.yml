@@ -41,7 +41,7 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm
-          pacman -S --noconfirm --needed archiso grub git python gnupg gum \
+          pacman -S --noconfirm --needed archiso grub git python gnupg \
             base-devel curl unzip ca-certificates neovim
 
       - name: Checkout repository

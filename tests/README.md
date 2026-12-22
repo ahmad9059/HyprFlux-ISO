@@ -17,11 +17,9 @@ partition naming, mirror preservation, log retention and QEMU disk safety.
 They do not prove that an installed desktop boots.
 
 The suite also covers required-prompt cancellation, repeated disk reselection,
-live/target parallel-download configuration and HTTPS-probe fallback. When `gum`
-is available, `test_real_tui.py` runs actual text prompts on a disposable PTY to
-check Escape versus explicit Enter; otherwise those optional tests are skipped.
-Run them in an isolated Arch container rather than installing test dependencies
-onto the host. No test in this group partitions disks or invokes the installer.
+live/target parallel-download configuration and HTTPS-probe fallback.
+`test_real_tui.py` runs the real widgets and the whole wizard on a disposable PTY
+with hardware lookups simulated. No test in this group partitions disks or invokes the installer.
 
 Required text/search/menu prompts cancel cleanly instead of silently choosing
 defaults. Blank text submitted with Enter still accepts its displayed default.
@@ -98,11 +96,11 @@ available wallpaper) via the upstream wallpaper helper; the boot verifier checks
 and wallpaper previews. Initramfs enforcement and GRUB regeneration run inside
 the centered progress screen, so their output stays aligned under the wordmark.
 The completion screen reports the elapsed installation time from after disk/config
-input through completion (`Total installation time: …`), also saved as
-`/var/log/hyprflux-installer/install-time.txt`. It renders for at least one
-second, resets terminal modes/flushes buffered input, and requires a real Enter
-on `/dev/tty` before unmounting and rebooting; the QEMU install fixture waits
-for `Press Enter to reboot...` and sends confirmation only after a delay, failing
+input through completion (`Installed in …`), also saved as
+`/var/log/hyprflux-installer/install-time.txt`. It drops
+keys typed before it appeared and requires a fresh Enter on its `Reboot`
+button before unmounting and rebooting; the QEMU install fixture waits
+for `enter reboot` and sends confirmation only after a delay, failing
 if install success is emitted before that handshake. After a successful wrapper run the installer
 restores the original online `/etc/pacman.conf` (core/extra/multilib) and
 re-adds `[chaotic-aur]` using the installed mirrorlist, so future updates work
@@ -364,22 +362,26 @@ QML dependencies from virtual-GPU EGL issues; it is not hardware acceptance.
 Kitty's local launcher limits the tested software-rendering workaround to VirtIO
 DRM graphics and removes that automatic override from child shells.
 
-The HyprFlux UI follows classic Omarchy's wordmark/dim-log-tail layout, with
-HyprFlux's cyan logo, pink/magenta prompts and yellow status text. MIT attribution
-is included in the image. Dot spinners
-use a console-safe line variant on Linux VTs; menu heights adapt to the terminal.
-The builder runs real Gum PTY checks plus resize, log sanitation, monitor cleanup
-and exit-status regressions.
+The installer UI (`airootfs/root/lib/tui.sh`) shows one question per screen,
+left-aligned to the logo. The logo, the `>` prompt and the progress bar are cyan;
+all other text, the selection and the cursor are `#A9B1D6` on `#11111B`. Hints and
+logs use the text colour at two thirds strength and red is only for errors. On the Linux
+console the UI redefines the 16-colour palette and picks a Terminus font from the
+pixels of the console in use, so the logo covers about half the width from
+1024x768 to 4K; it fits the font again when a graphics driver changes the mode.
+`test_real_tui.py` drives the real widgets and the real wizard on a PTY.
 
 ```bash
 python3 tests/qemu-smoke.py --tui-preview path/to.iso
-python3 tests/qemu-smoke.py --tui-preview --embedded path/to.iso
+python3 tests/qemu-smoke.py --tui-preview --resolution 3840x2160 path/to.iso
+python3 tests/qemu-smoke.py --install --wizard --offline --swap 4 path/to.iso
 ```
 
-This previews **current source** on tty1 of a disposable live guest and saves
-`tui-preview.png`; add `--embedded` to render the UI library from the actual ISO.
-Its log text is synthetic, clearly labelled as a preview;
-it does not partition or install anything and does not certify the embedded ISO.
+`--tui-preview` walks through the **current source** on tty1 of a disposable live
+guest and saves every screen in `screens/`; add `--embedded` for the UI inside the
+ISO. Its progress data is synthetic and it installs nothing. `--install --wizard`
+answers the ISO's own questions over the serial console, edits one answer in the
+review, confirms the erase and performs the complete installation.
 
 The installer does not prompt for locale: it defaults to `en_US.UTF-8`, which
 users may change after installation. Automated installs check target locale

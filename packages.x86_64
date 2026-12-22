@@ -32,9 +32,8 @@ openssh
 curl
 wget
 
-# TUI
-gum
-fzf
+# TUI (terminus-font: console sizes that match the screen resolution)
+terminus-font
 xkeyboard-config
 
 # Utilities

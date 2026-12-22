@@ -9,26 +9,13 @@
 # get a plain shell for debugging.
 
 if [[ "$(tty)" == "/dev/tty1" || "$(tty)" == "/dev/ttyS0" ]]; then
-    # Brief pause for terminal to fully initialize
-    sleep 1
-
     # Prefer the serial console only when explicitly selected on the kernel
     # command line. The installer itself owns the single-instance lock.
     if [[ "$(tty)" == /dev/tty1 ]] && grep -q 'console=ttyS0' /proc/cmdline; then
         return
     fi
 
-    # Launch installer -- if it exits (Ctrl+C or error), user gets a shell
+    # If the installer exits, its last screen says how to start it again.
     bash ~/hyprflux-install.sh || true
-
-    # Center exit message to match the TUI layout
-    _tw=$(stty size 2>/dev/null </dev/tty | awk '{print $2}')
-    : "${_tw:=120}"
-    _pad=$(printf "%*s" "$(( (_tw - 66) / 2 ))" "")
-
-    printf '\n'
-    printf '%s\033[?25h' ''  # Show cursor
-    printf '%s%s\n' "$_pad" "Installer exited. You are now in a root shell."
-    printf '%s%s\n' "$_pad" "To re-run: bash ~/hyprflux-install.sh"
-    printf '\n'
+    printf '\n\033[?25h'
 fi

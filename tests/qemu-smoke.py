@@ -77,6 +77,49 @@ def latest_iso(directory):
     return max(candidates, key=lambda path: (path.stat().st_mtime_ns, str(path)), default=None)
 
 
+def wizard_answers(swap):
+    """(text on screen, keys) for a complete installation with a review edit."""
+    down, left, enter = b"\x1b[B", b"\x1b[D", b"\r"
+    # Swap starts on 4 GB; the list is No swap, 2, 4, ...
+    swap_keys = {0: b"\x1b[H", 2: b"\x1b[A", 4: b""}[swap]
+    return [
+        (b"Install HyprFlux", enter),
+        (b"type to search", b"utc"), (b"> utc", enter),
+        (b"Is this time correct?", enter),
+        (b"Computer name", enter),
+        (b"Username", b"fluxcheck"), (b"> fluxcheck", enter),
+        (b"For fluxcheck and root.", b"hyprflux-test-only"), (("•" * 18).encode(), enter),
+        (b"Repeat password", b"hyprflux-test-only"), (("•" * 18).encode(), enter),
+        (b"Where should HyprFlux be installed?", enter),
+        (b"Recommended below", swap_keys + enter),
+        # Change the computer name from the review, then install.
+        (b"Ready to install", down * 2 + enter),
+        (b"Computer name", b"hyprflux-test"), (b"> hyprflux-test", enter),
+        (b"Computer   hyprflux-test", enter),
+        # The erase question starts on "No".
+        (b"Everything on this disk will be lost.", left + enter),
+    ]
+
+
+def preview_walk(qmp, state):
+    """Press keys on tty1 and screenshot every screen of the real wizard."""
+    shots = state / "screens"
+    shots.mkdir()
+    for number, (name, keys) in enumerate((
+        ("welcome", ""), ("timezone", "ret"), ("timezone-search", "l o n d"), ("clock", "ret"),
+        ("hostname", "ret"), ("username", "ret"), ("username-error", "2 ret"),
+        ("password", "home delete f l u x ret"), ("password-repeat", "p w ret"), ("graphics", "p w ret"),
+        ("disk", "ret"), ("swap", "ret"), ("review", "ret"), ("erase", "ret"), ("erase-yes", "left"),
+        ("progress", "ret"), ("complete", ""), ("failure", "ret"),
+    )):
+        for key in keys.split():
+            request(qmp, "human-monitor-command", {"command-line": f"sendkey {key} 20"})
+            time.sleep(0.4 if key == "ret" else 0.1)
+        time.sleep({"progress": 2, "complete": 6}.get(name, 1))
+        request(qmp, "screendump", {"filename": str(shots / f"{number:02}-{name}.png"), "format": "png"})
+    print(f"Screenshots: {shots}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", nargs="?", type=Path)
@@ -100,7 +143,9 @@ def main():
     parser.add_argument("--no-ntp", action="store_true", help="Mask live time synchronization for direct-boot testing")
     parser.add_argument("--password-login", action="store_true", help="New install: verify the real SDDM password login, without test autologin")
     parser.add_argument("--network-diagnostics", action="store_true", help="Collect live DNS/HTTPS probes without installing or claiming network acceptance")
-    parser.add_argument("--tui-preview", action="store_true", help="Render current source UI in a live VM; no installation or embedded-image acceptance")
+    parser.add_argument("--tui-preview", action="store_true", help="Walk through the installer UI in a live VM and screenshot every screen; nothing is installed")
+    parser.add_argument("--resolution", help="Screen size for --tui-preview, for example 1920x1080")
+    parser.add_argument("--wizard", action="store_true", help="Install by answering the real on-screen questions of the ISO's own installer over the serial console")
     parser.add_argument("--ipv4-network", action="store_true", help="Disable IPv6 advertisement on this disposable QEMU user network")
     parser.add_argument("--virtual-audio", action="store_true", help="Test virtual Intel HDA and PipeWire streaming; host output is discarded")
     args = parser.parse_args()
@@ -108,6 +153,14 @@ def main():
         parser.error("--embedded requires a new --install run or a --tui-preview")
     if args.network_diagnostics and (args.install or args.resume or args.boot or args.offline):
         parser.error("--network-diagnostics requires an online live-only run")
+    if args.tui_preview:
+        args.offline = True
+    if args.wizard and args.swap not in (0, 2, 4):
+        parser.error("--wizard supports --swap 0, 2 or 4")
+    if args.wizard and (not args.install or args.manual_layout or args.package_cache):
+        parser.error("--wizard requires a plain new --install")
+    if args.resolution and not (args.tui_preview and re.fullmatch(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}", args.resolution)):
+        parser.error("--resolution needs --tui-preview and WIDTHxHEIGHT")
     if args.tui_preview and (args.install or args.resume or args.boot or args.network_diagnostics):
         parser.error("--tui-preview requires a separate live-only run")
     if args.offline and args.network_diagnostics:
@@ -257,7 +310,8 @@ def main():
             print(f"Verified graphics display: {display}", flush=True)
             command += ["-display", display, "-device", "virtio-vga-gl"]
     else:
-        command += ["-display", "none", "-device", "virtio-vga"]
+        size = ",xres={},yres={}".format(*args.resolution.split("x")) if args.resolution else ""
+        command += ["-display", "none", "-device", "virtio-vga" + size]
     if not args.bios:
         code = Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
         template = code.with_name("OVMF_VARS.4m.fd")
@@ -330,6 +384,7 @@ def main():
             login_sent = False
             reboot_prompt_at = None
             reboot_confirmation_sent = False
+            wizard = wizard_answers(args.swap) if args.wizard else []
             while time.monotonic() < deadline:
                 if (args.install and not args.boot and reboot_prompt_at is not None
                         and not reboot_confirmation_sent
@@ -354,7 +409,7 @@ def main():
                 plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", buffer)
                 if (args.install and not args.boot and reboot_prompt_at is None
                         and not reboot_confirmation_sent
-                        and b"Press Enter to reboot..." in plain):
+                        and b"enter reboot" in plain):
                     reboot_prompt_at = time.monotonic()
                 if args.boot and args.password_login and not login_sent and marker_seen(plain, b"HYPRFLUX_TEST_GREETER_READY"):
                     # Public disposable test password only. No production
@@ -386,7 +441,16 @@ def main():
                     diagnosing = True
                 if diagnosing and re.search(rb"[\r\n]HYPRFLUX_DIAG_END[\r\n]", plain):
                     raise RuntimeError(f"Live initramfs failed to find the ISO; diagnostics saved in {state}/serial.log")
-                if not args.boot and not interrupted and (b"Welcome to the HyprFlux" in plain or b"Continue with installation" in plain or b"Internet unavailable" in plain):
+                if args.wizard:
+                    # Keys follow the text they answer, exactly like a person.
+                    if wizard and wizard[0][0] in plain:
+                        time.sleep(0.5)
+                        send_serial(connection, wizard.pop(0)[1])
+                        buffer = plain = b""
+                    elif b"Installation failed" in plain or b"Installation cancelled" in plain:
+                        raise RuntimeError("The installer stopped; inspect serial.log")
+                    continue
+                if not args.boot and not interrupted and (b"Arch Linux with the Hyprland desktop" in plain or b"No internet connection" in plain):
                     connection.sendall(b"\x03")
                     interrupted = True
                 if not args.boot and not started and shell_ready(plain):
@@ -423,7 +487,7 @@ def main():
                             "completion screen/prompt was skipped"
                         )
                     if args.tui_preview:
-                        request(qmp, "screendump", {"filename": str(state / "tui-preview.png"), "format": "png"})
+                        preview_walk(qmp, state)
                     if args.boot:
                         image = guest_screenshot((state / "serial.log").read_bytes())
                         if image is not None:
@@ -442,6 +506,11 @@ def main():
                     return
                 if marker_seen(plain, b"HYPRFLUX_TEST_FAILED", details=True) or marker_seen(plain, b"HYPRFLUX_TEST_BOOT_FAILED", details=True):
                     raise RuntimeError("Guest test failed; inspect serial.log and guest install logs")
+            if args.wizard and reboot_confirmation_sent and process.wait(timeout=60) == 0:
+                (state / "installed.ok").touch()
+                completed = True
+                print("HYPRFLUX_WIZARD_INSTALL_PASS", flush=True)
+                return
             raise TimeoutError("Guest did not report success; inspect serial.log and qemu.log")
         finally:
             connection.close()

@@ -96,7 +96,7 @@ class AuditFixTests(unittest.TestCase):
     def test_keyring_preflight_is_bounded_after_disk_setup_before_install(self):
         source = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         main = source.split('main() {', 1)[1]
-        self.assertLess(main.index('step_disk '), main.index('prepare_installation'))
+        self.assertLess(main.index('partition_disk'), main.index('prepare_installation'))
         self.assertLess(main.index('prepare_installation'), main.index('step_base_install'))
         service = (ROOT / 'airootfs/etc/systemd/system/pacman-init.service').read_text()
         self.assertNotIn('time-sync.target', service)
@@ -104,7 +104,6 @@ class AuditFixTests(unittest.TestCase):
         self.assertFalse(os.path.lexists(ROOT / 'airootfs/etc/systemd/system/sysinit.target.wants/systemd-time-wait-sync.service'))
         self.check('''
             source airootfs/root/hyprflux-install.sh
-            confirm_install_clock() { :; }
             start_progress() { PROGRESS_LOG=/dev/null; }
             stop_progress() { :; }
             configure_parallel_downloads() { :; }
@@ -124,11 +123,12 @@ class AuditFixTests(unittest.TestCase):
         self.check('''
             source airootfs/root/hyprflux-install.sh
             timedatectl() { printf no; }
-            show_banner() { :; }
-            set_status() { :; }
-            tui_print() { :; }
-            tui_menu() { printf 'Use displayed time (only if correct)'; }
-            confirm_install_clock
+            date() { [[ $1 != -s ]] || exit 90; command date "$@"; }
+            tui_confirm() { echo "ASKED=$TUI_TITLE"; }
+            [[ $(confirm_install_clock) == 'ASKED=Is this time correct?' ]]
+            timedatectl() { printf yes; }
+            status=0; confirm_install_clock || status=$?
+            [[ $status == "$STEP_SKIP" ]]
         ''')
 
     def test_empty_live_mirrors_get_https_fallback_when_ranking_fails(self):
@@ -151,10 +151,9 @@ class AuditFixTests(unittest.TestCase):
     def test_preflight_failure_cancels_cleanly_without_wiping(self):
         result = self.check('''
             source airootfs/root/hyprflux-install.sh
-            confirm_install_clock() { :; }
             start_progress() { PROGRESS_LOG=/dev/null; }
             stop_progress() { :; }
-            show_banner() { :; }
+            tui_draw() { :; }
             configure_parallel_downloads() { :; }
             refresh_mirrors() { :; }
             timeout() { return 124; }

@@ -11,9 +11,9 @@ Build a custom Arch Linux ISO for **HyprFlux** -- a Hyprland desktop distributio
 
 - **Both UEFI and Legacy BIOS boot support**
 - **Fully offline install**: packages (repository metadata + all official/Chaotic/AUR dependencies), pinned HyprFlux source, wallpapers, icons, Neovim/tmux git mirrors, Neovim Lazy plugin/base46 cache, tmux plugin repos and Chaotic keyring/mirrorlist are embedded in the ISO; no internet is required during installation or first Neovim/tmux launch
-- **TUI design**: Large centered HyprFlux ASCII art logo at top of screen, scrolling installation output below (Omarchy-style)
+- **TUI design**: cyan HyprFlux logo on top, one short question per screen below it, background `#11111B`, text and selection `#A9B1D6`, `>` prompt and progress bar in the same cyan as the logo, arrow-key navigation with Esc to go back; a progress bar, elapsed time and a six-line log while installing. Must look the same on every screen resolution
 - Two partition options: **Automatic** (wipe entire disk) and **Manual** (user partitions with EFI/Swap/Root)
-- archiso configuration: timezone search, keyboard layout search, locale selection, hostname, user creation
+- archiso configuration: timezone search, hostname, user creation; no keyboard or locale question (US keyboard, `en_US.UTF-8`)
 - **Chroot Wrapper approach** (Option A): custom wrapper replaces base-installer's whiptail flow, runs individual scripts with chroot-safe shims (base-installer + base-dots are MERGED into the HyprFlux repo)
 
 ## Architecture
@@ -28,9 +28,9 @@ Live Environment:
 
 Installation Pipeline:
   Step 0:  Network setup (optional; bundled offline cache skips internet)
-  Step 1:  Welcome prompt
-  Steps 2-6: Config (timezone, locale, keyboard, hostname, user)
-  Step 7:  Disk partitioning (auto/manual)
+  Step 1:  Welcome prompt, then every question and a review (run_wizard)
+  Steps 2-6: Config (timezone, clock, hostname, user, NVIDIA driver, disk, swap)
+  Step 7:  Disk partitioning (auto/manual), only after the review and erase prompt
   Step 8:  pacstrap base system from embedded [hyprflux-offline] repository
   Step 9:  chroot system config (locale, GRUB, users)
   Step 10: HyprFlux integration (chroot wrapper; offline source/assets/packages)
@@ -180,4 +180,4 @@ python3 tests/qemu-smoke.py --boot .qemu-tests/uefi-<run> --3d --offline
 - All installer variables prefixed with `INSTALL_` (e.g., `INSTALL_TIMEZONE`, `INSTALL_USERNAME`)
 - archiso template variables: `%ARCHISO_UUID%`, `%INSTALL_DIR%`, `%ARCH%` (replaced by mkarchiso at build time)
 - Chroot wrapper scripts use `|| true` on non-critical operations for resilience
-- TUI colors: green logo, yellow status, cyan arrows, red errors
+- TUI: use only the `tui_*` functions in `lib/tui.sh` (never print to the screen directly; `log_*` goes to the log files). Keep text to a title and at most one short note. Widgets return `TUI_BACK`/`TUI_CANCEL`; no wizard step may write to a disk

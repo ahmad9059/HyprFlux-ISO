@@ -2,6 +2,26 @@
 
 ## Goal
 
+### 2026-12-22 redesign (current)
+
+This section replaces the palette, prompt and layout notes below. The API and the
+layout rules are documented at the top of `airootfs/root/lib/tui.sh`.
+
+- One question per screen, left-aligned to the logo: title, at most one short
+  note, one widget, one hint line. Then a review where every answer can be
+  changed. Nothing is written to a disk before the review and the erase question,
+  which starts on "No".
+- Cyan `#55FFFF` for the logo, the `>` prompt and the progress bar. Text and
+  selection `#A9B1D6` on `#11111B`. Hints and logs are the text colour at two
+  thirds strength. Red only for errors.
+- Widgets are plain bash on `/dev/tty` (no Gum or fzf): arrow keys, Enter, Esc to
+  go back, Ctrl+C to quit.
+- The console font follows the screen: the largest Terminus size that keeps at
+  least 112x34 cells, doubled for 1440p and 4K. It is measured on the console in
+  use, because `fb0` can be another graphics card, and fitted again when the
+  graphics driver changes the mode.
+- Installing shows a progress bar, the elapsed time and the last six log lines.
+
 ### Omarchy presentation adaptation
 
 Palette correction requested by the user: borrow Omarchy's layout/animation,
