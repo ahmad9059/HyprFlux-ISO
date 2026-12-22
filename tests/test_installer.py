@@ -609,6 +609,67 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('notify-send --icon="$notification_icon" "HyprFlux" "Optional apps need attention',
                       wrapper)
 
+    def test_first_boot_applies_default_wallpaper(self):
+        wrapper = (ROOT / "airootfs/root/lib/hyprflux-chroot-wrapper.sh").read_text()
+        script = wrapper.split("<< 'FIRSTBOOT_EOF'\n", 1)[1].split("\nFIRSTBOOT_EOF", 1)[0]
+        with tempfile.TemporaryDirectory(prefix="hyprflux-test-") as temp:
+            home = Path(temp)
+            mock = home / "mock"
+            mock.mkdir()
+            package = home / ".config/hypr/scripts/hyprflux"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("")
+            (package / "wallpaper.py").write_text('''
+import json, os
+from pathlib import Path
+def focused():
+    return "Virtual-1"
+def apply(path, monitor):
+    state = Path(os.environ["HOME"]) / ".local/state/hyprflux"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "wallpapers.json").write_text(json.dumps({monitor: str(path)}))
+    (Path(os.environ["HOME"]) / "wallpaper-called").write_text(str(path))
+''')
+            wallpapers = home / "Pictures/wallpapers"
+            wallpapers.mkdir(parents=True)
+            (wallpapers / "wallpaper-5.jpg").write_bytes(b"fixture wallpaper")
+            for command in ("gsettings", "systemctl", "nwg-look", "notify-send", "sleep"):
+                path = mock / command
+                path.write_text('#!/bin/bash\nexit 0\n')
+                path.chmod(0o755)
+            marker = home / ".config/hyprflux-first-boot-done"
+            env = {**os.environ, "HOME": temp,
+                   "PATH": f"{mock}:{os.environ['PATH']}",
+                   "HYPRLAND_INSTANCE_SIGNATURE": "fixture",
+                   "WAYLAND_DISPLAY": "wayland-1"}
+            subprocess.run(["bash", "-c", script], env=env, check=True, timeout=15)
+            self.assertTrue(marker.exists())
+            self.assertIn('wallpaper-5.jpg',
+                          (home / 'wallpaper-called').read_text())
+            self.assertIn('Virtual-1',
+                          (home / '.local/state/hyprflux/wallpapers.json').read_text())
+
+    def test_install_cleanup_removes_home_extras_and_archives_logs(self):
+        wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
+        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        verifier = (ROOT / 'tests/guest-verify.sh').read_text()
+        desktop_checks = (ROOT / 'tests/guest-desktop-checks.sh').read_text()
+        self.assertIn('export BACKUP_DIR="/tmp/hyprflux-dotfiles-backup"', wrapper)
+        self.assertIn('rm -rf "${TARGET_HOME}/dotfiles_backup" "${TARGET_HOME}/Projects"', wrapper)
+        self.assertIn("sed -i '/^PROJECTS=/d' /etc/xdg/user-dirs.defaults", wrapper)
+        self.assertIn("sed -i '/^XDG_PROJECTS_DIR=/d'", wrapper)
+        self.assertIn('/var/log/hyprflux-installer/install-logs', installer)
+        self.assertIn('rm -rf "${profile_home}/HyprFlux"', installer)
+        self.assertIn('HYPRFLUX_HOME_CLEAN_PASS', verifier)
+        self.assertIn("grep -q '^PROJECTS=' /etc/xdg/user-dirs.defaults", verifier)
+        self.assertIn("grep -q '^XDG_PROJECTS_DIR=' /home/fluxcheck/.config/user-dirs.dirs", verifier)
+        self.assertIn('HYPRFLUX_WALLPAPER_APPLIED_PASS', desktop_checks)
+        self.assertIn('currently displaying: image: /home/fluxcheck/Pictures/wallpapers/', desktop_checks)
+        first_boot = wrapper.split("<< 'FIRSTBOOT_EOF'\n", 1)[1].split("\nFIRSTBOOT_EOF", 1)[0]
+        self.assertIn('wallpaper-5.jpg', first_boot)
+        self.assertIn('from hyprflux import wallpaper', first_boot)
+        self.assertIn('wallpapers.json', first_boot)
+
     def test_wallpaper_repo_is_cached_and_used_from_iso(self):
         build = (ROOT / 'build.sh').read_text()
         self.assertIn('scripts/fetch-wallpapers.sh', build)

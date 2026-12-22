@@ -1494,10 +1494,28 @@ DEBUG_EOF
 # ============================================================================
 step_cleanup_reboot() {
     show_banner
+    local profile_home="${MOUNT_POINT}/home/${INSTALL_USERNAME}"
+    local archived_logs="${MOUNT_POINT}/var/log/hyprflux-installer/install-logs"
     mkdir -p "${MOUNT_POINT}/var/log/hyprflux-installer/live"
     cp -a "${INSTALL_LOG_DIR:-/var/log/hyprflux-installer}/." \
         "${MOUNT_POINT}/var/log/hyprflux-installer/live/"
     chmod 700 "${MOUNT_POINT}/var/log/hyprflux-installer/live"
+    # Preserve the full upstream installer trail root-only, then remove the
+    # temporary HyprFlux source checkout and install-only home folders.
+    if [[ -d "${profile_home}/HyprFlux/logs" ]]; then
+        rm -rf "$archived_logs"
+        mkdir -p "$archived_logs"
+        cp -a "${profile_home}/HyprFlux/logs/." "$archived_logs/"
+        chown -R root:root "$archived_logs"
+        chmod -R go-rwx "$archived_logs"
+    fi
+    rm -rf "${profile_home}/HyprFlux" "${profile_home}/dotfiles_backup" "${profile_home}/Projects"
+    if [[ -f "${MOUNT_POINT}/etc/xdg/user-dirs.defaults" ]]; then
+        sed -i '/^PROJECTS=/d' "${MOUNT_POINT}/etc/xdg/user-dirs.defaults"
+    fi
+    if [[ -f "${profile_home}/.config/user-dirs.dirs" ]]; then
+        sed -i '/^XDG_PROJECTS_DIR=/d' "${profile_home}/.config/user-dirs.dirs"
+    fi
     if [[ -s "${MOUNT_POINT}/var/log/hyprflux-installer/missing-applications.txt" ]]; then
         tui_warning_box "Some optional applications failed; the desktop passed validation."
         cat "${MOUNT_POINT}/var/log/hyprflux-installer/missing-applications.txt"
@@ -1516,8 +1534,9 @@ step_cleanup_reboot() {
     printf '%s%sAfter reboot:%s\n' "$PAD" "${YELLOW}" "${RESET}"
     tui_print "  - Login with username: ${INSTALL_USERNAME}"
     tui_print "  - SDDM starts automatically and launches Hyprland"
-    tui_print "  - First-boot setup (GTK theme, pipewire) runs automatically"
-    tui_print "  - If anything is missing, re-run: bash ~/HyprFlux/install.sh"
+    tui_print "  - First-boot setup (theme, wallpaper, pipewire) runs automatically"
+    tui_print "  - Install logs: /var/log/hyprflux-installer/install-logs"
+    tui_print "  - If anything is missing, re-run the installer from the ISO"
     tui_print ""
     printf '%s%sPress Enter to reboot...%s' "$PAD" "${DIM}" "${RESET}"
     printf '%s' "${ANSI_SHOW_CURSOR}"

@@ -10,7 +10,9 @@ date -u
 df -h /mnt/archinstall /tmp
 free -m
 ps -eo user,pid,etime,args | grep -E 'pacman|makepkg|yay|paru|hyprflux-chroot-wrapper' | grep -v grep || true
-for log in /mnt/archinstall/home/fluxcheck/HyprFlux/logs/installer/*hypr-pkgs.log; do
+for log in \
+    /mnt/archinstall/home/fluxcheck/HyprFlux/logs/installer/*hypr-pkgs.log \
+    /mnt/archinstall/var/log/hyprflux-installer/install-logs/installer/*hypr-pkgs.log; do
     [[ -f "$log" ]] || continue
     printf '\n--- %s: recent errors ---\n' "$log"
     grep -Ein 'error:|failed|not found|conflict|broken|timeout' "$log" | tail -35 || true

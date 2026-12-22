@@ -26,6 +26,25 @@ done
     'import json,sys; assert json.load(sys.stdin)["bool"] is True'
 "${desktop_user[@]}" hyprctl -j getoption decoration:blur:passes | python -c \
     'import json,sys; assert json.load(sys.stdin)["int"] > 0'
+wallpaper_ready=false
+for ((attempt=0; attempt<40; attempt++)); do
+    wallpaper_query=$("${desktop_user[@]}" awww query 2>/dev/null || true)
+    if grep -Eq 'currently displaying: image: /home/fluxcheck/Pictures/wallpapers/' \
+        <<< "$wallpaper_query"; then
+        wallpaper_ready=true
+        break
+    fi
+    sleep .25
+done
+if [[ "$wallpaper_ready" != true ]]; then
+    echo 'ERROR: first-boot wallpaper was not applied'
+    printf '%s\n' "$wallpaper_query"
+    exit 1
+fi
+[[ -s /home/fluxcheck/.local/state/hyprflux/wallpapers.json ]]
+[[ -s /home/fluxcheck/.config/hypr/wallpaper_effects/.wallpaper_current ]]
+[[ -L /home/fluxcheck/.config/rofi/.current_wallpaper ]]
+echo 'HYPRFLUX_WALLPAPER_APPLIED_PASS'
 mkdir -p /var/log/hyprflux-desktop-checks
 desktop_check_dir=$(mktemp -d /var/log/hyprflux-desktop-checks/run.XXXXXX)
 chown "$uid:$(id -g fluxcheck)" "$desktop_check_dir"

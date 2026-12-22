@@ -88,7 +88,14 @@ HyprFlux source, wallpapers, icons, oh-my-zsh and nvim/tmux git mirrors, stages
 the prebuilt Neovim Lazy plugin/base46 tree, installs tmux plugins through TPM
 using cached local git mirrors, and skips network plugin bootstrap. The
 installed-boot verifier starts Neovim and tmux with a failing fake `git` in PATH
-and requires clean offline passes. After a successful wrapper run the installer
+and requires clean offline passes. Final installation cleanup archives upstream
+logs to `/var/log/hyprflux-installer/install-logs/` and removes the temporary
+`~/HyprFlux`, `~/dotfiles_backup`, and `~/Projects` folders; XDG `PROJECTS` is
+removed from `/etc/xdg/user-dirs.defaults` so it is not recreated. The first-login
+script applies and persists `~/Pictures/wallpapers/wallpaper-5.jpg` (or the first
+available wallpaper) via the upstream wallpaper helper; the boot verifier checks
+`awww query` reports an image from `~/Pictures/wallpapers/`, the saved state JSON,
+and wallpaper previews. After a successful wrapper run the installer
 restores the original online `/etc/pacman.conf` (core/extra/multilib) and
 re-adds `[chaotic-aur]` using the installed mirrorlist, so future updates work
 online without compiling Waybar/wlogout from source.

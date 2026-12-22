@@ -48,6 +48,26 @@ assert_installer_cleanup() {
     echo 'Installer cleanup verified; systemctl is ELF.'
 }
 assert_installer_cleanup /
+for leftover in home/fluxcheck/HyprFlux home/fluxcheck/dotfiles_backup home/fluxcheck/Projects; do
+    if [[ -e "/$leftover" || -L "/$leftover" ]]; then
+        echo "ERROR: install-only home folder remains: /$leftover"
+        exit 1
+    fi
+done
+[[ -s /var/log/hyprflux-installer/install-logs/iso-wrapper.log ]] || {
+    echo 'ERROR: archived installer logs missing'
+    exit 1
+}
+if [[ -f /etc/xdg/user-dirs.defaults ]] && grep -q '^PROJECTS=' /etc/xdg/user-dirs.defaults; then
+    echo 'ERROR: PROJECTS default remains in /etc/xdg/user-dirs.defaults'
+    exit 1
+fi
+if [[ -f /home/fluxcheck/.config/user-dirs.dirs ]] \
+    && grep -q '^XDG_PROJECTS_DIR=' /home/fluxcheck/.config/user-dirs.dirs; then
+    echo 'ERROR: XDG_PROJECTS_DIR remains in user-dirs.dirs'
+    exit 1
+fi
+echo 'HYPRFLUX_HOME_CLEAN_PASS'
 # Offline installs must restore the online repository configuration, including
 # Chaotic-AUR, without leaving the temporary offline config behind.
 if grep -q '\[hyprflux-offline\]' /etc/pacman.conf \

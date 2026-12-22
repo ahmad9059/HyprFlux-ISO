@@ -59,6 +59,7 @@ cleanup_wrapper() {
     rm -f /etc/sudoers.d/hyprflux-temp /etc/sudoers.d/99-hyprflux-temp
     rm -f /usr/local/bin/chsh /usr/local/bin/gsettings /usr/local/bin/nwg-look /usr/local/bin/yay-iso
     rm -f /tmp/hyprflux-module-env.sh
+    rm -rf /tmp/hyprflux-dotfiles-backup
     if [[ -n "${STAGE_RUNNER:-}" ]]; then rm -f -- "$STAGE_RUNNER"; fi
 }
 trap cleanup_wrapper EXIT
@@ -772,7 +773,7 @@ export TERMINAL="kitty"
 export BROWSER="google-chrome-stable"
 export WALLPAPER_REPO="${wallpaper_repo_for_target}"
 export WALLPAPER_DIR="${TARGET_HOME}/Pictures/wallpapers"
-export BACKUP_DIR="${TARGET_HOME}/dotfiles_backup"
+export BACKUP_DIR="/tmp/hyprflux-dotfiles-backup"
 export NVIM_CONFIG_DIR="${TARGET_HOME}/.config/nvim"
 export REPO_URL_NVIM="https://github.com/ahmad9059/nvim"
 export TMUXIFIER_REPO="https://github.com/jimeh/tmuxifier.git"
@@ -972,6 +973,41 @@ if command -v nwg-look &>/dev/null; then
     nwg-look -x || session_pending=1
 fi
 
+# Apply and persist the default wallpaper on the first desktop login.
+# StartupWallpapers.sh restores this saved selection on subsequent logins.
+wallpaper_state="$HOME/.local/state/hyprflux/wallpapers.json"
+if [[ ! -s "$wallpaper_state" ]] \
+    && [[ -f "$HOME/.config/hypr/scripts/hyprflux/wallpaper.py" ]] \
+    && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -n "${WAYLAND_DISPLAY:-}" ]] \
+    && command -v python3 &>/dev/null; then
+    default_wallpaper=""
+    for candidate in "$HOME/Pictures/wallpapers/wallpaper-5.jpg" \
+        "$HOME/Pictures/wallpapers/wallpaper-1.jpg"; do
+        if [[ -f "$candidate" ]]; then
+            default_wallpaper="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$default_wallpaper" && -d "$HOME/Pictures/wallpapers" ]]; then
+        default_wallpaper=$(find "$HOME/Pictures/wallpapers" -maxdepth 1 -type f \
+            \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) \
+            | sort | head -1 || true)
+    fi
+    if [[ -n "$default_wallpaper" ]]; then
+        if ! PYTHONPATH="$HOME/.config/hypr/scripts" python3 - "$default_wallpaper" <<'WALLPAPER_EOF'
+import sys
+from pathlib import Path
+from hyprflux import wallpaper
+wallpaper.apply(Path(sys.argv[1]), wallpaper.focused())
+WALLPAPER_EOF
+        then
+            session_pending=1
+        fi
+    else
+        session_pending=1
+    fi
+fi
+
 # Enable pipewire user services
 systemctl --user enable --now pipewire.socket || session_pending=1
 systemctl --user enable --now pipewire-pulse.socket || session_pending=1
@@ -1050,10 +1086,19 @@ if [[ -f "${INSTALL_SCRIPTS}/Global_functions.sh.bak" ]]; then
     mv "${INSTALL_SCRIPTS}/Global_functions.sh.bak" "${INSTALL_SCRIPTS}/Global_functions.sh"
 fi
 
-# Install logs are intentionally KEPT in ${TARGET_HOME}/HyprFlux/logs/
-# (installer/*.log, dotsSetup.log) — they are the debugging trail for
-# package/config failures and are also where the ISO wrapper run is
-# preserved via the iso-wrapper.log tee from the installer.
+# Install logs are archived by hyprflux-install.sh at final cleanup to
+# /var/log/hyprflux-installer/install-logs/ and the temporary ~/HyprFlux
+# checkout is removed so fresh installations have only standard user folders.
+
+# Remove install-only artifacts from the target home and prevent XDG
+# user-dirs-update from recreating an unwanted ~/Projects folder at login.
+rm -rf "${TARGET_HOME}/dotfiles_backup" "${TARGET_HOME}/Projects"
+if [[ -f /etc/xdg/user-dirs.defaults ]]; then
+    sed -i '/^PROJECTS=/d' /etc/xdg/user-dirs.defaults
+fi
+if [[ -f "${TARGET_HOME}/.config/user-dirs.dirs" ]]; then
+    sed -i '/^XDG_PROJECTS_DIR=/d' "${TARGET_HOME}/.config/user-dirs.dirs"
+fi
 
 echo "    Cleanup complete."
 
@@ -1076,6 +1121,11 @@ for config in hypr/hyprland.lua waybar/config waybar/style.css; do
         critical_failed=1
     fi
 done
+if ! compgen -G "${TARGET_HOME}/Pictures/wallpapers/*.jpg" >/dev/null \
+    && ! compgen -G "${TARGET_HOME}/Pictures/wallpapers/*.png" >/dev/null; then
+    echo '[ERROR] Wallpaper repository is missing from the installed home.'
+    critical_failed=1
+fi
 /usr/bin/systemctl enable sddm NetworkManager || critical_failed=1
 /usr/bin/systemctl set-default graphical.target || critical_failed=1
 [[ -L /etc/systemd/system/display-manager.service ]] || critical_failed=1
