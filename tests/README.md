@@ -95,7 +95,11 @@ removed from `/etc/xdg/user-dirs.defaults` so it is not recreated. The first-log
 script applies and persists `~/Pictures/wallpapers/wallpaper-5.jpg` (or the first
 available wallpaper) via the upstream wallpaper helper; the boot verifier checks
 `awww query` reports an image from `~/Pictures/wallpapers/`, the saved state JSON,
-and wallpaper previews. After a successful wrapper run the installer
+and wallpaper previews. Initramfs enforcement and GRUB regeneration run inside
+the centered progress screen, so their output stays aligned under the wordmark.
+The completion screen reports the elapsed installation time from after disk/config
+input through completion (`Total installation time: …`), also saved as
+`/var/log/hyprflux-installer/install-time.txt`. After a successful wrapper run the installer
 restores the original online `/etc/pacman.conf` (core/extra/multilib) and
 re-adds `[chaotic-aur]` using the installed mirrorlist, so future updates work
 online without compiling Waybar/wlogout from source.

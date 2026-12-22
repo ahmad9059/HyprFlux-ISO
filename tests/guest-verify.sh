@@ -68,6 +68,12 @@ if [[ -f /home/fluxcheck/.config/user-dirs.dirs ]] \
     exit 1
 fi
 echo 'HYPRFLUX_HOME_CLEAN_PASS'
+[[ -s /var/log/hyprflux-installer/install-time.txt ]] || {
+    echo 'ERROR: installation elapsed-time report missing'
+    exit 1
+}
+echo "HYPRFLUX_INSTALL_TIME=$(cat /var/log/hyprflux-installer/install-time.txt)"
+echo 'HYPRFLUX_INSTALL_TIME_REPORTED'
 # Offline installs must restore the online repository configuration, including
 # Chaotic-AUR, without leaving the temporary offline config behind.
 if grep -q '\[hyprflux-offline\]' /etc/pacman.conf \

@@ -192,6 +192,7 @@ fi
 # The disposable VM uses the host RTC. Simulate only the user's acknowledgement;
 # run real bounded keyring preflight. Blocked-NTP interaction is a separate test.
 confirm_install_clock() { echo '==> Test fixture acknowledges host-supplied VM clock.'; }
+INSTALL_START_SECONDS=$SECONDS
 if [[ "${1:-}" == --resume ]]; then
     prepare_installation
     # Only recover this harness's known, already-configured test installation.

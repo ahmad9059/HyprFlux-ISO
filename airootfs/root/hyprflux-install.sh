@@ -43,6 +43,7 @@ INSTALL_PROFILE="full"
 HYPRFLUX_REF="c7d53621456180fb62e30e4cb7c875aff1148df1"
 USE_SWAP=false
 SWAP_SIZE=0
+INSTALL_START_SECONDS=""
 
 # Partition variables (set during disk setup)
 EFI_PART=""
@@ -1383,15 +1384,27 @@ Full log: ${wrapper_log}"
     fi
 
     # Rebuild only after the wrapper has finished so this image is authoritative
-    # regardless of intermediate package/module rebuilds.
+    # regardless of intermediate package/module rebuilds. Run inside the same
+    # centered progress screen so mkinitcpio/GRUB output never breaks the layout.
+    local initramfs_log initramfs_status=0
+    start_progress "Enforcing bootable initramfs..."
+    initramfs_log="$PROGRESS_LOG"
+    {
+        arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh &&
+        rm -f "${MOUNT_POINT}/root/configure-initramfs.sh" &&
+        arch-chroot "$MOUNT_POINT" grub-mkconfig -o /boot/grub/grub.cfg &&
+        arch-chroot "$MOUNT_POINT" grub-script-check /boot/grub/grub.cfg
+    } >> "$initramfs_log" 2>&1 || initramfs_status=$?
+    stop_progress
+    if (( initramfs_status != 0 )); then
+        show_banner
+        set_status "Bootable initramfs enforcement failed"
+        log_error "Could not build/verify bootable initramfs (exit ${initramfs_status})."
+        tail -15 "$initramfs_log" 2>/dev/null | while IFS= read -r _line; do log_cmd "$_line"; done
+        die "Enforcing bootable initramfs failed. See ${initramfs_log}"
+    fi
     show_banner
-    set_status "Enforcing bootable initramfs..."
-    arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh
-    rm -f "${MOUNT_POINT}/root/configure-initramfs.sh"
-    # Upstream theming/NVIDIA modules can change kernel arguments. Generate the
-    # authoritative GRUB configuration only after the final initramfs exists.
-    arch-chroot "$MOUNT_POINT" grub-mkconfig -o /boot/grub/grub.cfg
-    arch-chroot "$MOUNT_POINT" grub-script-check /boot/grub/grub.cfg
+    set_status "Verifying bootable initramfs..."
 
     _initrd_listing=$(lsinitcpio "${MOUNT_POINT}/boot/initramfs-linux.img" 2>/dev/null) \
         || die "Could not inspect the rebuilt initramfs."
@@ -1523,7 +1536,16 @@ step_cleanup_reboot() {
     fi
     sync
 
+    local total_elapsed=$(( SECONDS - ${INSTALL_START_SECONDS:-$SECONDS} ))
+    (( total_elapsed < 0 )) && total_elapsed=0
+    local elapsed_text
+    elapsed_text=$(format_duration "$total_elapsed")
+    printf '%s\n' "$elapsed_text" > "${MOUNT_POINT}/var/log/hyprflux-installer/install-time.txt" 2>/dev/null || true
+
     tui_success_box "HyprFlux Installation Complete!"
+    tui_print ""
+    tui_print "Total installation time: ${elapsed_text}"
+    tui_print ""
 
     tui_print "Arch Linux + HyprFlux desktop have been installed."
     tui_print ""
@@ -1581,6 +1603,7 @@ main() {
     step_user              # Step 6
     step_graphics          # Hardware-specific driver choice before touching disk
     step_disk              # Step 7
+    INSTALL_START_SECONDS=$SECONDS
     prepare_installation   # Bounded signing-key/clock check after disk setup, before pacstrap
     step_base_install      # Step 8
     step_configure_system  # Step 9

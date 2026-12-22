@@ -670,6 +670,29 @@ def apply(path, monitor):
         self.assertIn('from hyprflux import wallpaper', first_boot)
         self.assertIn('wallpapers.json', first_boot)
 
+    def test_install_timer_and_centered_initramfs_progress(self):
+        installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
+        common = (ROOT / 'airootfs/root/lib/common.sh').read_text()
+        verifier = (ROOT / 'tests/guest-verify.sh').read_text()
+        self.assertIn('format_duration()', common)
+        self.assertLess(installer.index('step_disk'), installer.index('INSTALL_START_SECONDS=$SECONDS'))
+        self.assertLess(installer.index('INSTALL_START_SECONDS=$SECONDS'),
+                        installer.index('prepare_installation   #'))
+        self.assertIn('start_progress "Enforcing bootable initramfs..."', installer)
+        self.assertIn('arch-chroot "$MOUNT_POINT" bash /root/configure-initramfs.sh &&', installer)
+        self.assertIn('>> "$initramfs_log" 2>&1 || initramfs_status=$?', installer)
+        self.assertIn('Total installation time: ${elapsed_text}', installer)
+        self.assertIn('install-time.txt', installer)
+        self.assertIn('HYPRFLUX_INSTALL_TIME_REPORTED', verifier)
+        self.check_bash('''
+            source airootfs/root/lib/common.sh
+            [[ $(format_duration 0) == 0s ]]
+            [[ $(format_duration 5) == 5s ]]
+            [[ $(format_duration 65) == '1m 05s' ]]
+            [[ $(format_duration 3661) == '1h 01m 01s' ]]
+            [[ $(format_duration bad) == 0s ]]
+        ''')
+
     def test_wallpaper_repo_is_cached_and_used_from_iso(self):
         build = (ROOT / 'build.sh').read_text()
         self.assertIn('scripts/fetch-wallpapers.sh', build)

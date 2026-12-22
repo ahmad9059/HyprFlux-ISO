@@ -32,15 +32,26 @@ for pkg in "${packages[@]}"; do
         continue
     fi
     echo "==> Building AUR package ${pkg} ..."
-    work=$(mktemp -d "${TMPDIR:-/tmp}/hyprflux-aur.XXXXXXXX")
-    if git clone --depth=1 "https://aur.archlinux.org/${pkg}.git" "$work/src" >/dev/null 2>&1 \
-        && (cd "$work/src" && makepkg -f --noconfirm --nodeps --nocheck >/dev/null 2>&1); then
-        for archive in "$work/src"/*.pkg.tar.zst; do
-            [[ -f "$archive" ]] || continue
-            [[ "${archive##*/}" == *-debug-* ]] && continue
-            cp -v -- "$archive" "${dest}/"
-        done
-    else
+    built=false
+    work=""
+    for attempt in 1 2 3; do
+        rm -rf -- "$work" 2>/dev/null || true
+        work=$(mktemp -d "${TMPDIR:-/tmp}/hyprflux-aur.XXXXXXXX")
+        if git clone --depth=1 "https://aur.archlinux.org/${pkg}.git" "$work/src" >/dev/null 2>&1 \
+            && (cd "$work/src" && makepkg -f --noconfirm --nodeps --nocheck >"$work/makepkg.log" 2>&1); then
+            for archive in "$work/src"/*.pkg.tar.zst; do
+                [[ -f "$archive" ]] || continue
+                [[ "${archive##*/}" == *-debug-* ]] && continue
+                cp -v -- "$archive" "${dest}/"
+            done
+            built=true
+            break
+        fi
+        echo "WARNING: AUR build attempt ${attempt}/3 failed for ${pkg}." >&2
+        tail -5 "$work/makepkg.log" >&2 2>/dev/null || true
+        sleep 3
+    done
+    if [[ "$built" != true ]]; then
         echo "WARNING: could not build ${pkg}; it will be missing from the offline cache." >&2
     fi
     rm -rf -- "$work"

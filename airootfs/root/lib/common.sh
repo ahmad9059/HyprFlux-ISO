@@ -162,6 +162,22 @@ network_received_bytes() {
     printf '%s\n' "$total"
 }
 
+# Format an elapsed duration in seconds for installer status screens.
+format_duration() {
+    local total="${1:-0}" hours minutes seconds
+    [[ "$total" =~ ^[0-9]+$ ]] || total=0
+    hours=$(( total / 3600 ))
+    minutes=$(( (total % 3600) / 60 ))
+    seconds=$(( total % 60 ))
+    if (( hours > 0 )); then
+        printf '%dh %02dm %02ds' "$hours" "$minutes" "$seconds"
+    elif (( minutes > 0 )); then
+        printf '%dm %02ds' "$minutes" "$seconds"
+    else
+        printf '%ds' "$seconds"
+    fi
+}
+
 record_install_metrics() {
     local stage="$1" started="$2" received_before="$3" received_after
     received_after=$(network_received_bytes)
