@@ -178,17 +178,31 @@ class RealInputTests(unittest.TestCase):
         self.assertIn('RESULT=Europe/Rome|hyprflux|flux|pw|automatic|/dev/sda|4;STATUS=0', output)
         self.assertNotIn('UNSAFE', output)
 
-    def test_wizard_preselects_the_location_guess(self):
-        script = WIZARD.replace('run_wizard\n', '''TIMEZONE_GUESS="$INSTALL_LOG_DIR/zone"
-            tries=$(mktemp -p "$INSTALL_LOG_DIR"); sleep() { :; }
-            # Connected at the third attempt.
-            curl() { echo x >> "$tries"; (( $(wc -l < "$tries") > 2 )) && echo '{"time_zone":"Asia\\/Karachi"}'; }
-            guess_timezone
+    def lookup(self, network, curl, steps):
+        """The wizard with a background location lookup, as main starts it."""
+        return self.drive(WIZARD.replace('run_wizard\n', f'''TIMEZONE_GUESS="$INSTALL_LOG_DIR/zone"
+            ip() {{ echo {network}; }}
+            curl() {{ {curl}; }}
+            guess_timezone & _LOOKUP_PID=$!
             run_wizard
-''')
-        output = self.drive(script, [('Install HyprFlux', ENTER), ('Timezone', ENTER)] + TO_REVIEW[3:] + [
-            ('Timezone   Asia/Karachi', CTRL_C)])
+'''), steps)
+
+    def test_wizard_does_not_ask_for_a_timezone_it_found(self):
+        # The answer arrives after Start was pressed.
+        output = self.lookup('default', """sleep 1.5; echo '{"time_zone":"Asia\\/Karachi"}'""",
+                             TO_REVIEW[:1] + [('1/5', b'flux')] + TO_REVIEW[4:] + [
+            # Still editable from the review.
+            ('Timezone   Asia/Karachi', DOWN), ('Install', ENTER), ('type to search', b'rome'), ('> rome', ENTER),
+            ('Timezone   Europe/Rome', CTRL_C)])
+        self.assertNotIn('type to search', output[:output.index('Username')])
         self.assertIn('Installation cancelled', output)
+
+    def test_wizard_asks_for_the_timezone_when_the_lookup_fails(self):
+        for network, curl in (("''", 'return 1'), ('default', "echo '<html>Just a moment'")):
+            with self.subTest(curl=curl):
+                started = time.monotonic()
+                self.lookup(network, curl, TO_REVIEW[:3] + [('Username', CTRL_C)])
+                self.assertLess(time.monotonic() - started, 4)
 
     def test_wizard_goes_back_and_keeps_answers(self):
         output = self.drive(WIZARD, TO_REVIEW[:6] + [

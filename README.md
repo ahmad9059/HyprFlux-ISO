@@ -103,11 +103,11 @@ The installer pipeline is structured as follows:
 
 - `Step 0` Network setup
 - `Step 1` Welcome prompt
-- `Step 2` Timezone selection
-- `Step 3` Locale selection
-- `Step 4` Keyboard layout selection
-- `Step 5` Hostname selection
-- `Step 6` User creation
+- `Step 2` Timezone, found online or asked without a connection
+- `Step 3` Clock check, only when network time is unavailable
+- `Step 4` Username and password
+- `Step 5` Graphics driver, only with an NVIDIA card
+- `Step 6` Disk, swap and a review of every answer
 - `Step 7` Disk partitioning
 - `Step 8` Base system installation with `pacstrap`
 - `Step 9` Target system configuration with `arch-chroot`

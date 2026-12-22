@@ -13,7 +13,7 @@ Build a custom Arch Linux ISO for **HyprFlux** -- a Hyprland desktop distributio
 - **Fully offline install**: packages (repository metadata + all official/Chaotic/AUR dependencies), pinned HyprFlux source, wallpapers, icons, Neovim/tmux git mirrors, Neovim Lazy plugin/base46 cache, tmux plugin repos and Chaotic keyring/mirrorlist are embedded in the ISO; no internet is required during installation or first Neovim/tmux launch
 - **TUI design**: cyan HyprFlux logo on top, one short question per screen below it, background `#11111B`, text and selection `#A9B1D6`, `>` prompt and progress bar in the same cyan as the logo, arrow-key navigation with Esc to go back; a progress bar, elapsed time and a six-line log while installing. Must look the same on every screen resolution
 - Two partition options: **Automatic** (wipe entire disk) and **Manual** (user partitions with EFI/Swap/Root)
-- archiso configuration: timezone search and user creation; no hostname, keyboard or locale question (`hyprflux`, US keyboard, `en_US.UTF-8`)
+- archiso configuration: timezone from an online lookup (asked only when that fails, editable in the review) and user creation; no hostname, keyboard or locale question (`hyprflux`, US keyboard, `en_US.UTF-8`)
 - **Chroot Wrapper approach** (Option A): custom wrapper replaces base-installer's whiptail flow, runs individual scripts with chroot-safe shims (base-installer + base-dots are MERGED into the HyprFlux repo)
 
 ## Architecture

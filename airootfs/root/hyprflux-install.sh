@@ -142,10 +142,11 @@ step_welcome() {
     (( status == 0 )) || return "$TUI_CANCEL"
 }
 
-# Look up the location while the welcome screen is open. Runs in the background
-# and only preselects an answer, so nobody waits for it or needs a connection.
+# Look up the location while the welcome screen is open. With an answer the
+# timezone is not asked, only listed in the review; without one it is asked.
 # KDE runs this service for installers; it is also the default in Calamares.
 TIMEZONE_GUESS=/run/hyprflux-timezone
+_LOOKUP_PID=""
 guess_timezone() {
     local reply="" _try
     for _try in {1..10}; do
@@ -160,11 +161,24 @@ guess_timezone() {
     fi
 }
 
+# Give a running lookup and the network clock up to 5 seconds, so that a quick
+# Enter on the welcome screen does not bring up questions that answer themselves.
+# Returns at once without a network connection.
+wait_for_lookup() {
+    local _try
+    for _try in {1..25}; do
+        [[ -n "$(ip route show default; ip -6 route show default)" ]] || return 0
+        if [[ -s "$TIMEZONE_GUESS" ]]; then
+            if clock_is_synchronized; then return 0; fi
+        elif ! kill -0 "$_LOOKUP_PID" 2>/dev/null; then
+            return 0
+        fi
+        sleep .2
+    done
+}
+
 step_timezone() {
     local selection
-    if [[ -z "$INSTALL_TIMEZONE" ]]; then
-        INSTALL_TIMEZONE=$(cat "$TIMEZONE_GUESS" 2>/dev/null || true)
-    fi
     tui_screen "Timezone"
     selection=$(timedatectl list-timezones | tui_search "${INSTALL_TIMEZONE:-UTC}") || return $?
     [[ -f "/usr/share/zoneinfo/$selection" ]] || selection=UTC
@@ -381,12 +395,24 @@ confirm_erase() {
     tui_confirm "Yes, erase" "No, go back" no
 }
 
-run_wizard() {
-    local -a steps=(step_welcome step_timezone)
+# Fills the caller's list of steps with the questions this computer needs.
+plan_steps() {
+    if [[ -z "$INSTALL_TIMEZONE" ]]; then
+        if [[ -n "$_LOOKUP_PID" ]]; then tui_busy "One moment" wait_for_lookup; fi
+        INSTALL_TIMEZONE=$(cat "$TIMEZONE_GUESS" 2>/dev/null || true)
+        if [[ -n "$INSTALL_TIMEZONE" ]]; then _TIMEZONE_FOUND=yes; fi
+    fi
+    steps=(step_welcome)
+    if [[ "$_TIMEZONE_FOUND" == no ]]; then steps+=(step_timezone); fi
     if ! clock_is_synchronized; then steps+=(confirm_install_clock); fi
     steps+=(step_username step_password)
     if [[ "$INSTALL_HAS_NVIDIA" == yes ]]; then steps+=(step_graphics); fi
     steps+=(step_disk step_swap step_review)
+}
+_TIMEZONE_FOUND=no
+
+run_wizard() {
+    local -a steps=(step_welcome)
     local position=0 direction=1 status
     while (( position < ${#steps[@]} )); do
         TUI_STEP=""
@@ -394,7 +420,7 @@ run_wizard() {
         status=0
         "${steps[$position]}" || status=$?
         case "$status" in
-            0) direction=1 ;;
+            0) direction=1; if (( position == 0 )); then plan_steps; fi ;;
             "$TUI_BACK") direction=-1 ;;
             "$STEP_SKIP") ;;
             *) cancel_installation ;;
@@ -1480,6 +1506,7 @@ main() {
     initialize_installer
     check_network
     guess_timezone 8>&- &  # Without the installer lock
+    _LOOKUP_PID=$!
     run_wizard             # Every question; nothing is written to a disk yet
     if [[ "$INSTALL_LAYOUT" == manual ]]; then
         step_disk_manual
