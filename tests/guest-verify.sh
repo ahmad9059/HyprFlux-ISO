@@ -88,7 +88,7 @@ fi
 [[ -d /home/fluxcheck/.local/share/nvim/lazy/lazy.nvim ]]
 [[ -s /home/fluxcheck/.local/share/nvim/base46/defaults ]]
 echo 'HYPRFLUX_NEOVIM_OFFLINE_PASS'
-for plugin in tpm tmux tmux-resurrect vim-tmux-navigator; do
+for plugin in tpm tmux tmux-resurrect vim-tmux-navigator AgentsTmux; do
     [[ -d "/home/fluxcheck/.tmux/plugins/$plugin" ]] || {
         echo "ERROR: missing offline tmux plugin: $plugin"
         exit 1

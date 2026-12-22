@@ -134,7 +134,7 @@ class PackageCacheTests(unittest.TestCase):
                          'waybar-git', 'wlogout', 'yay-bin', 'visual-studio-code-bin',
                          'libayatana-appindicator', 'libayatana-indicator',
                          'chaotic-keyring', 'chaotic-mirrorlist', 'awww',
-                         'gtk-engine-murrine'):
+                         'gtk-engine-murrine', 'google-chrome'):
             self.assertIn(expected, packages)
         self.assertEqual(len(packages), len(set(packages)))
         self.assertNotIn('--noconfirm', packages)
@@ -150,7 +150,8 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('cached wallpapers repository is missing', build)
         self.assertIn('cached webapp icons are missing', build)
         self.assertIn('chaotic-keyring chaotic-mirrorlist', build)
-        self.assertIn('waybar-git wlogout awww libayatana-appindicator libayatana-indicator', build)
+        self.assertIn('waybar-git wlogout awww google-chrome libayatana-appindicator libayatana-indicator', build)
+        self.assertIn('git/AgentsTmux.git/objects', build)
         installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         self.assertIn('hyprflux-offline', installer)
         self.assertIn('configure_live_offline_pacman', installer)
@@ -170,6 +171,10 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('https://git::@github.com/dracula/tmux', wrapper)
         self.assertIn('https://git::@github.com/christoomey/vim-tmux-navigator', wrapper)
         self.assertIn('https://git::@github.com/tmux-plugins/tmux-resurrect', wrapper)
+        self.assertIn('https://git::@github.com/ahmad9059/AgentsTmux', wrapper)
+        self.assertIn('export BROWSER="google-chrome-stable"', wrapper)
+        self.assertIn('google-chrome-stable', wrapper)
+        self.assertIn('google-chrome kvantum-qt5', wrapper)
         offline = wrapper.split('configure_chaotic_aur() {\n    if [[ "${OFFLINE_CACHE:-false}" == true ]]; then', 1)[1].split('\n    fi', 1)[0]
         self.assertLess(offline.index('pacman_retry -Sy --noconfirm'),
                         offline.index('chaotic-keyring chaotic-mirrorlist'))
@@ -180,10 +185,13 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('pacman -Q chaotic-keyring chaotic-mirrorlist', verifier)
         self.assertIn('HYPRFLUX_NEOVIM_OFFLINE_PASS', verifier)
         self.assertIn('HYPRFLUX_TMUX_OFFLINE_PASS', verifier)
+        self.assertIn('AgentsTmux', verifier)
         assets = (ROOT / 'scripts/fetch-hyprflux-assets.py').read_text()
         self.assertIn('dracula-tmux.git', assets)
         self.assertIn('vim-tmux-navigator.git', assets)
         self.assertIn('tmux-resurrect.git', assets)
+        self.assertIn('AgentsTmux.git', assets)
+        self.assertIn('c7d53621456180fb62e30e4cb7c875aff1148df1', assets)
         nvim_fetch = (ROOT / 'scripts/fetch-nvim-plugins.py').read_text()
         self.assertIn('Lazy! sync', nvim_fetch)
         self.assertIn('NVIM_OFFLINE_OK', nvim_fetch)

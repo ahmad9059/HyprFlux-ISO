@@ -420,7 +420,7 @@ pacman_retry -S --needed --noconfirm hyprland hypridle hyprlock sddm mesa \
     kitty foot rofi swaync networkmanager pipewire pipewire-audio pipewire-pulse pipewire-alsa pipewire-jack wireplumber sof-firmware \
     xdg-desktop-portal-hyprland xdg-desktop-portal-gtk polkit hyprpolkitagent \
     xorg-xwayland zsh \
-    firefox chromium thunar tumbler thunar-archive-plugin thunar-volman file-roller \
+    firefox chromium google-chrome thunar tumbler thunar-archive-plugin thunar-volman file-roller \
     network-manager-applet power-profiles-daemon wireless-regdb bluez bluez-utils blueman \
     wl-clipboard cliphist grim slurp hyprpicker swappy imagemagick jq \
     pamixer pavucontrol playerctl brightnessctl nwg-look nwg-displays \
@@ -469,7 +469,8 @@ if [[ -d "$ASSET_ROOT" ]]; then
         "tpm.git|https://github.com/tmux-plugins/tpm" \
         "dracula-tmux.git|https://git::@github.com/dracula/tmux" \
         "vim-tmux-navigator.git|https://git::@github.com/christoomey/vim-tmux-navigator" \
-        "tmux-resurrect.git|https://git::@github.com/tmux-plugins/tmux-resurrect"; do
+        "tmux-resurrect.git|https://git::@github.com/tmux-plugins/tmux-resurrect" \
+        "AgentsTmux.git|https://git::@github.com/ahmad9059/AgentsTmux"; do
         repo="${entry%%|*}"
         url="${entry#*|}"
         if [[ -d "$ASSET_ROOT/git/$repo/objects" ]]; then
@@ -768,7 +769,7 @@ export CURSOR_THEME="Future-black Cursors"
 export CURSOR_SIZE=24
 export FONT_NAME="Adwaita Sans 11"
 export TERMINAL="kitty"
-export BROWSER="chromium"
+export BROWSER="google-chrome-stable"
 export WALLPAPER_REPO="${wallpaper_repo_for_target}"
 export WALLPAPER_DIR="${TARGET_HOME}/Pictures/wallpapers"
 export BACKUP_DIR="${TARGET_HOME}/dotfiles_backup"
@@ -1060,10 +1061,10 @@ echo "    Cleanup complete."
 critical_failed=0
 validate_dbus_policies || critical_failed=1
 pacman -Dk || critical_failed=1
-pacman -Qk hyprland sddm pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber sof-firmware networkmanager waybar-git wlogout \
+pacman -Qk hyprland sddm pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber sof-firmware networkmanager waybar-git wlogout google-chrome kvantum-qt5 \
     cliphist kvantum rofi imagemagick swaync wl-clipboard kitty hypridle hyprlock \
     firefox chromium thunar foot qt6-5compat gsettings-desktop-schemas dconf papirus-icon-theme || critical_failed=1
-for command in Hyprland kitty rofi waybar wlogout awww-daemon firefox chromium thunar pipewire wireplumber; do
+for command in Hyprland kitty rofi waybar wlogout awww-daemon firefox chromium google-chrome-stable thunar pipewire wireplumber; do
     if ! command -v "$command" >/dev/null; then
         echo "[ERROR] Required desktop command missing: $command"
         critical_failed=1

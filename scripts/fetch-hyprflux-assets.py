@@ -38,6 +38,7 @@ REPOS = (
     ("dracula-tmux.git", "https://github.com/dracula/tmux.git"),
     ("vim-tmux-navigator.git", "https://github.com/christoomey/vim-tmux-navigator.git"),
     ("tmux-resurrect.git", "https://github.com/tmux-plugins/tmux-resurrect.git"),
+    ("AgentsTmux.git", "https://github.com/ahmad9059/AgentsTmux"),
 )
 OH_MY_ZSH_REPO = "https://github.com/ohmyzsh/ohmyzsh.git"
 OH_MY_ZSH_PLUGINS = (
@@ -53,7 +54,7 @@ CHAOTIC_KEYRING_URLS = (
     "https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst",
 )
 HYPRFLUX_REPO = "https://github.com/ahmad9059/HyprFlux.git"
-HYPRFLUX_REF = "74735688a2703a717694518b5699e79991c33a74"
+HYPRFLUX_REF = "c7d53621456180fb62e30e4cb7c875aff1148df1"
 
 
 def git(*args, check=True, **kwargs):

@@ -245,7 +245,7 @@ if [[ "$INSTALL_PROFILE" == full ]]; then
     # Release acceptance is stricter than the production optional-app warning:
     # verify both the bulk-fallback set and the advertised extended bundle.
     arch-chroot "$MOUNT_POINT" pacman -Q \
-        inxi swww unzip cava loupe gnome-system-monitor mousepad mpv-mpris nvtop \
+        inxi swww unzip google-chrome cava loupe gnome-system-monitor mousepad mpv-mpris nvtop \
         pacman-contrib qalculate-gtk yt-dlp qt6-5compat npm rclone lazygit github-cli \
         alacritty tldr obs-studio vlc luacheck luarocks obsidian tuned ttf-noto-nerd kdenlive \
         mpvpaper waybar-git visual-studio-code-bin 64gram-desktop-bin vesktop foliate \

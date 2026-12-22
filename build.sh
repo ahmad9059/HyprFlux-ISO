@@ -128,6 +128,7 @@ for asset in \
     "${asset_root}/git/dracula-tmux.git/objects" \
     "${asset_root}/git/vim-tmux-navigator.git/objects" \
     "${asset_root}/git/tmux-resurrect.git/objects" \
+    "${asset_root}/git/AgentsTmux.git/objects" \
     "${asset_root}/nvim-data/lazy/lazy.nvim" \
     "${asset_root}/nvim-data/base46/defaults" \
     "${asset_root}/nvim-data/.hyprflux-complete"; do
@@ -201,7 +202,7 @@ repo-add --nocolor --include-sigs "${repo_dir}/hyprflux-offline.db.tar.gz" \
 required_packages=(
     64gram-desktop-bin localsend-bin openai-codex-bin opencode-bin
     ttf-victor-mono tuxedo-bin yay-bin chaotic-keyring chaotic-mirrorlist
-    waybar-git wlogout awww libayatana-appindicator libayatana-indicator
+    waybar-git wlogout awww google-chrome libayatana-appindicator libayatana-indicator
 )
 missing_packages=()
 for package in "${required_packages[@]}"; do

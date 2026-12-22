@@ -55,7 +55,7 @@ CHAOTIC_CANDIDATES = (
     "visual-studio-code-bin", "64gram-desktop-bin", "vesktop",
     "foliate", "localsend-bin", "tuxedo-bin", "claude-code",
     "opencode-bin", "openai-codex-bin", "freedownloadmanager",
-    "chaotic-keyring", "chaotic-mirrorlist",
+    "google-chrome", "chaotic-keyring", "chaotic-mirrorlist",
 )
 
 
