@@ -21,7 +21,7 @@ class DesktopThemeTests(unittest.TestCase):
         installer = (ROOT / 'airootfs/root/hyprflux-install.sh').read_text()
         revision = re.search(r'^HYPRFLUX_REF="([0-9a-f]{40})"$', installer, re.M)
         self.assertIsNotNone(revision)
-        self.assertEqual(revision[1], 'c7d53621456180fb62e30e4cb7c875aff1148df1')
+        self.assertEqual(revision[1], 'eb86b2f8829445b6f3fb1fa5124da1db57c12d56')
 
     def test_iso_validates_desktop_output_without_owning_theme_setup(self):
         wrapper = (ROOT / 'airootfs/root/lib/hyprflux-chroot-wrapper.sh').read_text()
