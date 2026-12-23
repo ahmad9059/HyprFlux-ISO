@@ -1,0 +1,40 @@
+name: Release a tested ISO
+
+# Copies an ISO that was tested and uploaded to SourceForge into a draft GitHub
+# release, in parts: GitHub accepts files of up to 2 GiB. Nothing is built.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, such as v2.0.0
+        required: true
+      iso:
+        description: File name in the SourceForge folder of that version
+        required: true
+      sha256:
+        description: SHA256 of the tested ISO
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      ISO: ${{ inputs.iso }}
+      SHA256: ${{ inputs.sha256 }}
+    steps:
+      - name: Copy, verify and split the ISO
+        run: |
+          mkdir parts
+          curl -fL --retry 5 --retry-all-errors -C - -o "$ISO" \
+            "https://downloads.sourceforge.net/project/hyprflux/$TAG/$ISO"
+          echo "$SHA256  $ISO" | tee "parts/$ISO.sha256"
+          sha256sum -c "parts/$ISO.sha256"
+          split -b 2000M --numeric-suffixes=1 -a 1 "$ISO" "parts/$ISO.part"
+      - name: Create the draft release
+        run: gh release create "$TAG" --draft --verify-tag --title "$TAG Release" --notes "SHA256 $SHA256" parts/*
