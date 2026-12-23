@@ -263,7 +263,14 @@ The workflow:
 - fetches/builds AUR-only binary packages so the package repository is complete
 - builds the ISO with the prebuilt system image
 - uploads the ISO and checksum as workflow artifacts
-- creates a GitHub release for version tags matching `v*`
+- drafts a GitHub release for version tags matching `v*`, unless that release already exists
+
+GitHub limits release files to 2 GiB, so the ISO is published in parts:
+
+```bash
+cat hyprflux-2026.12.22-x86_64.iso.part? > hyprflux-2026.12.22-x86_64.iso
+sha256sum -c hyprflux-2026.12.22-x86_64.iso.sha256
+```
 
 Triggers:
 

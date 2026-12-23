@@ -130,19 +130,33 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      # A tested image that was released by hand must not be replaced by this
+      # untested build of the same version.
+      - name: Look for an existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | wc -l)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
 
       - name: Download ISO artifact
+        if: steps.existing.outputs.count == '0'
         uses: actions/download-artifact@v4
         with:
           path: artifacts/
           merge-multiple: true
 
-      - name: List artifacts
-        run: find artifacts/ -type f
+      # GitHub accepts release files of up to 2 GiB.
+      - name: Split the ISO
+        if: steps.existing.outputs.count == '0'
+        run: |
+          find artifacts/ -name '*.iso' -execdir split -b 2000M --numeric-suffixes=1 -a 1 {} {}.part ';' -delete
+          find artifacts/ -type f
 
       - name: Create GitHub Release
+        if: steps.existing.outputs.count == '0'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
@@ -154,12 +168,13 @@ jobs:
 
             ### Installation
 
-            1. Download the ISO file below
-            2. Write to USB:
+            1. Download all ISO parts and the `.sha256` file below
+            2. Join them: `cat hyprflux-*.iso.part? > "$(ls hyprflux-*.iso.part1 | sed 's/.part1$//')"`
+            3. Write to USB:
                ```bash
                sudo dd bs=4M if=hyprflux-*.iso of=/dev/sdX status=progress oflag=sync
                ```
-            3. Boot from USB and follow the TUI installer
+            4. Boot from USB and follow the TUI installer
 
             ### Features
 
@@ -186,7 +201,7 @@ jobs:
             - 25 GiB+ disk, plus any swap
             - No internet connection required during installation
           files: |
-            artifacts/**/*.iso
+            artifacts/**/*.iso.part*
             artifacts/**/*.sha256
             artifacts/**/*.asc
           # A successful ISO build is not an installed-desktop acceptance test.
