@@ -23,7 +23,7 @@ At a high level, the project includes:
 - both automatic and manual partitioning flows
 - an image builder that installs base Arch plus HyprFlux once, at build time
 - QEMU-based test tooling
-- a GitHub Actions workflow for automated ISO builds and release artifacts
+- a GitHub Actions workflow for automated ISO builds
 
 ## Current Boot and Install Model
 
@@ -73,7 +73,7 @@ current verification limits.
 
 ```text
 .
-├── .github/workflows/build-iso.yml      # CI build and release pipeline
+├── .github/workflows/build-iso.yml      # CI build
 ├── airootfs/                            # Live filesystem contents copied into ISO
 │   ├── etc/                             # Live system configuration
 │   ├── root/                            # Installer entrypoint and shell startup
@@ -263,21 +263,16 @@ The workflow:
 - fetches/builds AUR-only binary packages so the package repository is complete
 - builds the ISO with the prebuilt system image
 - uploads the ISO and checksum as workflow artifacts
-- drafts a GitHub release for version tags matching `v*`, unless that release already exists
 
-GitHub limits release files to 2 GiB, so the ISO is published in parts:
-
-```bash
-cat hyprflux-2026.12.22-x86_64.iso.part? > hyprflux-2026.12.22-x86_64.iso
-sha256sum -c hyprflux-2026.12.22-x86_64.iso.sha256
-```
+Releases are not built there. The tested ISO is uploaded to
+[SourceForge](https://sourceforge.net/projects/hyprflux/files/), and the GitHub
+release links to it.
 
 Triggers:
 
 - push to `main`
 - pull requests targeting `main`
 - manual `workflow_dispatch`
-- version tags such as `v1.0.0`
 
 ## Customization Points
 

@@ -3,7 +3,6 @@ name: Build HyprFlux ISO
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -121,90 +120,3 @@ jobs:
         run: |
           gpgconf --kill gpg-agent || true
           rm -rf -- /tmp/hyprflux-release-gnupg
-
-  release:
-    name: Create Release
-    runs-on: ubuntu-latest
-    needs: [build-iso]
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    steps:
-      # A tested image that was released by hand must not be replaced by this
-      # untested build of the same version.
-      - name: Look for an existing release
-        id: existing
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | wc -l)
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-
-      - name: Download ISO artifact
-        if: steps.existing.outputs.count == '0'
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts/
-          merge-multiple: true
-
-      # GitHub accepts release files of up to 2 GiB.
-      - name: Split the ISO
-        if: steps.existing.outputs.count == '0'
-        run: |
-          find artifacts/ -name '*.iso' -execdir split -b 2000M --numeric-suffixes=1 -a 1 {} {}.part ';' -delete
-          find artifacts/ -type f
-
-      - name: Create GitHub Release
-        if: steps.existing.outputs.count == '0'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: "HyprFlux ${{ github.ref_name }}"
-          body: |
-            ## HyprFlux ${{ github.ref_name }}
-
-            Pre-configured Hyprland desktop on Arch Linux.
-
-            ### Installation
-
-            1. Download all ISO parts and the `.sha256` file below
-            2. Join them: `cat hyprflux-*.iso.part? > "$(ls hyprflux-*.iso.part1 | sed 's/.part1$//')"`
-            3. Write to USB:
-               ```bash
-               sudo dd bs=4M if=hyprflux-*.iso of=/dev/sdX status=progress oflag=sync
-               ```
-            4. Boot from USB and follow the TUI installer
-
-            ### Features
-
-            - Omarchy-style TUI installer with HyprFlux branding
-            - Pre-configured Hyprland + Waybar + Rofi + SwayNC
-            - NVIDIA GPU auto-detection and driver installation
-            - Both UEFI and Legacy BIOS boot support
-            - Automatic or manual disk partitioning
-            - Fully offline installation: a complete, prebuilt system is copied to the disk
-            - PipeWire audio stack
-            - Zsh with Oh My Zsh
-            - 20+ pre-configured applications
-
-            ### Verify Download
-
-            ```bash
-            sha256sum -c hyprflux-*.iso.sha256
-            ```
-
-            ### Requirements
-
-            - 64-bit x86 processor
-            - 4GB+ RAM (8GB recommended)
-            - 25 GiB+ disk, plus any swap
-            - No internet connection required during installation
-          files: |
-            artifacts/**/*.iso.part*
-            artifacts/**/*.sha256
-            artifacts/**/*.asc
-          # A successful ISO build is not an installed-desktop acceptance test.
-          # Publish only after the exact image passes tests/README.md's matrix.
-          draft: true
-          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') }}
