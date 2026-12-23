@@ -115,12 +115,12 @@ class AuditFixTests(unittest.TestCase):
                 df() {{ printf 'Avail\\n67108864\\n'; }}
             ''' + manual + '\n' + block)
 
-    def test_ci_uses_the_same_builder_and_keeps_release_draft(self):
+    def test_ci_uses_the_same_builder_and_never_releases(self):
         workflow = (ROOT / '.github/workflows/build-iso.yml').read_text()
         self.assertIn('bash build.sh', workflow)
         self.assertNotIn('mkarchiso -v -w work -o out .', workflow)
         self.assertIn('HYPRFLUX_PACKAGE_CACHE: /var/cache/pacman/pkg', workflow)
-        self.assertIn('draft: true', workflow)
+        self.assertNotIn("gh-release", workflow)
         self.assertIn('shell: bash', workflow)
 
     def test_fault_test_options_reject_invalid_runs_before_creating_disks(self):
