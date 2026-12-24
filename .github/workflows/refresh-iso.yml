@@ -132,10 +132,10 @@ jobs:
       - name: Record the published ISO
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
           cp after.json releases/latest.json
           git add releases/latest.json
-          git -c user.name='github-actions[bot]' \
-            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "chore(release): record $ISO_NAME [skip ci]"
+          git commit -m "chore(release): record $ISO_NAME [skip ci]"
           git pull --rebase origin main
           git push origin HEAD:main

@@ -1,8 +1,8 @@
 {
   "version": "v2.0.0",
-  "file": "hyprflux-2026.12.22-x86_64.iso",
-  "path": "v2.0.0/hyprflux-2026.12.22-x86_64.iso",
-  "size": 4711866368,
-  "sha256": "4f7c8f735ee211a0155670624baf205e2183c376a79a835de5aeffe0dee0ed27",
-  "previous": null
+  "file": "hyprflux-2026.12.24-x86_64.iso",
+  "path": "v2.0.0/hyprflux-2026.12.24-x86_64.iso",
+  "size": 4721156096,
+  "sha256": "b5c6b688e3058320de17343053af077a18b7b443f264651a1c1de21f600b68c6",
+  "previous": "v2.0.0/hyprflux-2026.12.22-x86_64.iso"
 }
