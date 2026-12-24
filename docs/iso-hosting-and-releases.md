@@ -53,6 +53,11 @@ would have broken the domain. To turn it on again, enable it in Cloudflare, then
 add the DS record that Cloudflare shows at Spaceship. Before any future
 nameserver change, remove the DS record and wait for its TTL first.
 
+**ECH is off** (`ech` zone setting). Cloudflare turns it on by default, but some
+internet providers cut every connection that uses it. Firefox then shows
+`PR_CONNECT_RESET_ERROR` instead of downloading, while curl still works. Leave it
+off.
+
 ## Why this setup
 
 | Option | Decision |
