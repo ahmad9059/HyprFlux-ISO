@@ -206,7 +206,7 @@ repo-add --nocolor --include-sigs "${repo_dir}/hyprflux-offline.db.tar.gz" \
     "${repo_dir}"/*.pkg.tar.zst > "${STAGED_PROFILE}/repo-add.log" 2>&1 \
     || { tail -25 "${STAGED_PROFILE}/repo-add.log" >&2; exit 1; }
 required_packages=(
-    64gram-desktop-bin localsend-bin openai-codex-bin opencode-bin
+    localsend-bin openai-codex-bin opencode-bin
     ttf-victor-mono tuxedo-bin yay-bin chaotic-keyring chaotic-mirrorlist
     waybar-git wlogout awww google-chrome libayatana-appindicator libayatana-indicator
 )

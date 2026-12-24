@@ -145,7 +145,7 @@ class AuditFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / 'var/log/hyprflux-installer').mkdir(parents=True)
             self.check(f'''MOUNT_POINT={temp!r}
-                arch-chroot() {{ [[ "$*" == *'pacman -Q inxi '* && "$*" == *'freedownloadmanager papirus-icon-theme' ]]; }}
+                arch-chroot() {{ [[ "$*" == *'pacman -Q inxi '* && "$*" == *'openai-codex-bin papirus-icon-theme' ]]; }}
             ''' + block)
             result = bash(f'''set -euo pipefail; MOUNT_POINT={temp!r}
                 arch-chroot() {{ return 1; }}

@@ -12,7 +12,7 @@ ARCHIVE = re.compile(r"[A-Za-z0-9@_+.:~-]+\.pkg\.tar\.(?:zst|xz|gz)")
 PRIORITY = ('linux', 'linux-firmware', 'mkinitcpio', 'glibc', 'systemd', 'pacman',
             'archlinux-keyring', 'grub', 'networkmanager', 'mesa', 'hyprland',
             'waybar', 'waybar-git', 'wlogout', 'yay-bin', 'pipewire',
-            'wireplumber', 'sddm', 'firefox', 'chromium')
+            'wireplumber', 'sddm', 'google-chrome')
 
 
 def identity(name):

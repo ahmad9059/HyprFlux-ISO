@@ -112,6 +112,12 @@ def main():
                     f"(last exit {result})"
                 )
 
+        # An interrupted update leaves changed files, which block later updates.
+        for name in expected:
+            plugin = str(home / ".local/share/nvim/lazy" / name)
+            git("-C", plugin, "reset", "-q", "--hard", "HEAD")
+            git("-C", plugin, "clean", "-qfd", "-e", "doc/tags")
+
         # Verify the cached data starts with git unavailable (offline launch).
         fake_bin = temp / "fakebin"
         fake_bin.mkdir()
@@ -143,7 +149,7 @@ def main():
         staged = destination.with_name(f"{destination.name}.tmp-{os.getpid()}")
         if staged.exists():
             shutil.rmtree(staged)
-        shutil.copytree(home / ".local/share/nvim", staged)
+        shutil.copytree(home / ".local/share/nvim", staged, symlinks=True)
         (staged / ".hyprflux-source-revision").write_text(revision + "\n")
         (staged / ".hyprflux-complete").touch()
         if destination.exists():

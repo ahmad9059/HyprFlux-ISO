@@ -185,10 +185,10 @@ fi
 # verify both the bulk-fallback set and the advertised extended bundle.
 arch-chroot "$MOUNT_POINT" pacman -Q \
     inxi swww unzip google-chrome cava loupe gnome-system-monitor mousepad mpv-mpris nvtop \
-    pacman-contrib qalculate-gtk yt-dlp qt6-5compat npm rclone lazygit github-cli \
-    alacritty tldr obs-studio vlc luacheck luarocks obsidian tuned ttf-noto-nerd kdenlive \
-    mpvpaper waybar-git visual-studio-code-bin 64gram-desktop-bin vesktop foliate \
-    localsend-bin tuxedo-bin claude-code opencode-bin openai-codex-bin freedownloadmanager \
+    pacman-contrib qalculate-gtk yt-dlp qt6-5compat npm lazygit github-cli \
+    alacritty tldr vlc luacheck luarocks obsidian tuned ttf-noto-nerd \
+    mpvpaper waybar-git localsend-bin \
+    tuxedo-bin claude-code opencode-bin openai-codex-bin \
     papirus-icon-theme | tee "$MOUNT_POINT/var/log/hyprflux-installer/full-package-audit.txt"
 echo HYPRFLUX_FULL_PACKAGE_AUDIT_PASS
 

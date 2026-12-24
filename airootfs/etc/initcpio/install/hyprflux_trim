@@ -1,9 +1,10 @@
 #!/bin/bash
-# Keep Nouveau and its 100 MB of firmware out of the live boot image: every
-# computer would have to read them from the USB drive before the kernel starts.
-# The driver is loaded from the live system instead, a few seconds later.
+# Keep the graphics drivers with the most firmware (Nouveau 100 MB, amdgpu 30 MB,
+# xe 5 MB) out of the live boot image: every computer would have to read them from
+# the USB drive before the kernel starts. They are loaded from the live system
+# instead, a few seconds later.
 build() {
-    rm -rf -- "${BUILDROOT:?}/usr/lib/firmware/nvidia"
-    find "$BUILDROOT/usr/lib/modules" -name 'nouveau.ko*' -delete
+    rm -rf -- "${BUILDROOT:?}"/usr/lib/firmware/{nvidia,amdgpu,xe}
+    find "$BUILDROOT/usr/lib/modules" \( -name 'nouveau.ko*' -o -name 'amdgpu.ko*' -o -name 'xe.ko*' \) -delete
 }
-help() { echo 'Removes the Nouveau driver from the live boot image. Must follow kms.'; }
+help() { echo 'Removes large graphics drivers from the live boot image. Must follow kms.'; }

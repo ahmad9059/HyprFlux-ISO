@@ -34,6 +34,11 @@ status=0
 for job in "${jobs[@]}"; do wait "$job" || status=1; done
 (( status == 0 )) || { echo 'ERROR: some files could not be copied'; exit 1; }
 
+# This firmware was archived without its compression (see image/pack-root.py).
+# The kernel accepts any level; a low one takes about a second.
+(cd "$TARGET" && xargs --arg-file="$IMAGE/firmware-files" --delimiter='\n' --no-run-if-empty \
+    --max-args=20 --max-procs="$(nproc)" zstd -5 --rm --quiet --)
+
 # Adding files changed the times of their folders.
 unpack --file "$IMAGE/directories.tar"
 mkdir -p "$TARGET/boot"

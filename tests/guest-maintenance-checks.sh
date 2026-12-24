@@ -44,15 +44,14 @@ for size in 22x22 24x24 32x32 48x48 64x64; do
 done
 echo HYPRFLUX_PAPIRUS_REAL_REINSTALL_HOOK_PASS
 
-for app in thunar firefox chromium; do
+for app in thunar google-chrome; do
     args=("$app")
     case "$app" in
         thunar) args+=(/home/fluxcheck) ;;
-        firefox) args+=(--no-remote --profile "$work/firefox-profile" about:blank) ;;
-        chromium) args+=(--user-data-dir="$work/chromium-profile" --no-first-run --disable-default-apps about:blank) ;;
+        google-chrome) args=(google-chrome-stable --user-data-dir="$work/chrome-profile" --no-first-run --disable-default-apps about:blank) ;;
     esac
-    if [[ "$app" == firefox ]]; then
-        install -d -o "$uid" -g "$(id -g fluxcheck)" "$work/firefox-profile"
+    if [[ "$app" == google-chrome ]]; then
+        install -d -o "$uid" -g "$(id -g fluxcheck)" "$work/chrome-profile"
     fi
     "${maintenance_user[@]}" timeout --kill-after=3s 90 "${args[@]}" > "$work/$app.log" 2>&1 &
     app_pid=$!

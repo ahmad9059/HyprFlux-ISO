@@ -69,13 +69,17 @@ class PackageCacheTests(unittest.TestCase):
         spec.loader.exec_module(prefetch)
         packages = prefetch.collect(ROOT)
         for expected in ('base', 'linux', 'grub', 'terminus-font', 'fzf', 'zsh', 'hyprland',
-                         'sddm', 'firefox', 'ttf-jetbrains-mono-nerd', 'obs-studio',
-                         'qt6-virtualkeyboard', 'cmake', 'scdoc', 'rust',
-                         'waybar-git', 'wlogout', 'yay-bin', 'visual-studio-code-bin',
+                         'sddm', 'ttf-jetbrains-mono-nerd',
+                         'qt6-virtualkeyboard', 'cmake', 'scdoc',
+                         'waybar-git', 'wlogout', 'yay-bin',
                          'libayatana-appindicator', 'libayatana-indicator',
                          'chaotic-keyring', 'chaotic-mirrorlist', 'awww',
                          'gtk-engine-murrine', 'google-chrome', 'nvidia-open', 'nvidia-utils', 'vulkan-radeon', 'vulkan-intel'):
             self.assertIn(expected, packages)
+        for removed in ('kdenlive', '64gram-desktop-bin', 'foliate', 'vesktop', 'rust', 'chromium',
+                        'rclone', 'freedownloadmanager', 'firefox', 'obs-studio',
+                        'visual-studio-code-bin'):
+            self.assertNotIn(removed, packages)
         self.assertEqual(len(packages), len(set(packages)))
         self.assertNotIn('--noconfirm', packages)
         build = (ROOT / 'build.sh').read_text()
@@ -118,7 +122,7 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('vim-tmux-navigator.git', assets)
         self.assertIn('tmux-resurrect.git', assets)
         self.assertIn('AgentsTmux.git', assets)
-        self.assertIn('eb86b2f8829445b6f3fb1fa5124da1db57c12d56', assets)
+        self.assertIn('344436913b1678670bce930dfd3e65921a7b1911', assets)
         nvim_fetch = (ROOT / 'scripts/fetch-nvim-plugins.py').read_text()
         self.assertIn('Lazy! sync', nvim_fetch)
         self.assertIn('NVIM_OFFLINE_OK', nvim_fetch)

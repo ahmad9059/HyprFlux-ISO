@@ -17,7 +17,7 @@
 # ============================================================================
 set -Eeuo pipefail
 
-HYPRFLUX_REF="eb86b2f8829445b6f3fb1fa5124da1db57c12d56"
+HYPRFLUX_REF="344436913b1678670bce930dfd3e65921a7b1911"
 # The account that owns the prepared home directory. The installer replaces the
 # name, so it must not occur anywhere else in the system.
 IMAGE_USER=hyprfluximageuser
@@ -183,6 +183,8 @@ rm -rf "$IMAGE_HOME/HyprFlux" "$IMAGE_HOME/dotfiles_backup" "$IMAGE_HOME/Project
     "$ROOT"/etc/ssh/ssh_host_* "$ROOT/root/.bash_history" "$ROOT/root/.gnupg" \
     "$ROOT/var/lib/lastlog/lastlog2.db" \
     "$ROOT"/var/lib/pacman/sync/* "$ROOT"/etc/{passwd,shadow,group,gshadow,subuid,subgid}-
+bash "$HERE/shallow-repository.sh" "$IMAGE_HOME"/.local/share/nvim/lazy/*
+arch-chroot "$ROOT" chown -R "$IMAGE_USER:$IMAGE_USER" "/home/$IMAGE_USER/.local/share/nvim"
 find "$ROOT/tmp" "$ROOT/var/tmp" "$ROOT/run" -mindepth 1 -delete
 : > "$ROOT/etc/machine-id"
 chmod 444 "$ROOT/etc/machine-id"

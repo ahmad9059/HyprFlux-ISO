@@ -68,8 +68,8 @@ database; the native host's installed/sync databases are not changed. Old or
 unavailable versions and foreign architectures are excluded; base/Desktop
 packages take priority, with at most one cached version per name/architecture.
 Signed archives and signatures are bounded by the size limit and receive a
-SHA256 integrity manifest. Locally built AUR-only binary packages (64gram,
-localsend-bin, openai-codex-bin, opencode-bin, tuxedo-bin, ttf-victor-mono,
+SHA256 integrity manifest. Locally built AUR-only binary packages
+(localsend-bin, openai-codex-bin, opencode-bin, tuxedo-bin, ttf-victor-mono,
 yay-bin) are copied from `airootfs/opt/hyprflux/aur-packages/`. `repo-add
 --include-sigs` turns them into a repository, and the build fails if any required
 package is missing.
@@ -253,7 +253,7 @@ without Internet. It does not rerun package installation or first-login setup.
 of a clean install or a production image. It deliberately resets one test
 Papirus link, reinstalls the same cached official package with required local
 signature verification, and requires the actual upgrade hook to restore cyan.
-It also maps Thunar, Firefox and Chromium (temporary browser profiles, normal
+It also maps Thunar and Google Chrome (temporary browser profile, normal
 sandboxing) and captures their windows. Such states are marked
 `maintenance_test=true`, `embedded=false` and excluded from clean
 matrix acceptance; their clean read-only backing disk must remain unchanged.

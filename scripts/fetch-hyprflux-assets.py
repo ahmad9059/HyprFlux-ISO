@@ -54,7 +54,7 @@ CHAOTIC_KEYRING_URLS = (
     "https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst",
 )
 HYPRFLUX_REPO = "https://github.com/ahmad9059/HyprFlux.git"
-HYPRFLUX_REF = "eb86b2f8829445b6f3fb1fa5124da1db57c12d56"
+HYPRFLUX_REF = "344436913b1678670bce930dfd3e65921a7b1911"
 
 
 def git(*args, check=True, **kwargs):

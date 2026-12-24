@@ -34,16 +34,16 @@ CHAOTIC_MIRRORS = (
 FULL_BUNDLE_CANDIDATES = (
     "inxi", "swww", "unzip", "cava", "loupe", "gnome-system-monitor",
     "mousepad", "mpv-mpris", "nvtop", "pacman-contrib", "qalculate-gtk",
-    "yt-dlp", "qt6-5compat", "npm", "rclone", "lazygit", "github-cli",
-    "alacritty", "tldr", "obs-studio", "vlc", "luacheck", "luarocks",
-    "obsidian", "tuned", "ttf-noto-nerd", "kdenlive", "swww",
+    "yt-dlp", "qt6-5compat", "npm", "lazygit", "github-cli",
+    "alacritty", "tldr", "vlc", "luacheck", "luarocks",
+    "obsidian", "tuned", "ttf-noto-nerd", "swww",
     "qt6-declarative", "qt6-svg", "qt6-virtualkeyboard",
     "qt6-multimedia-ffmpeg", "qt5-quickcontrols2",
     "ffmpegthumbnailer", "xarchiver", "umockdev",
     "adobe-source-code-pro-fonts", "ttf-droid", "ttf-fira-code",
     "ttf-fantasque-nerd", "ttf-jetbrains-mono", "ttf-victor-mono",
     "mercurial", "zsh-completions", "archlinux-keyring", "findutils",
-    "cmake", "meson", "ninja", "scdoc", "rust", "dav1d", "catch2",
+    "cmake", "meson", "ninja", "scdoc", "dav1d", "catch2",
     "qt6-wayland", "libtorrent", "electron", "awww",
     "gtk-engines", "gtk-engine-murrine", "qt6-multimedia",
     "libayatana-appindicator", "libayatana-indicator",
@@ -52,9 +52,8 @@ FULL_BUNDLE_CANDIDATES = (
 # AUR-named packages available as prebuilt binaries in Chaotic-AUR.
 CHAOTIC_CANDIDATES = (
     "wlogout", "yay-bin", "waybar-git", "mpvpaper",
-    "visual-studio-code-bin", "64gram-desktop-bin", "vesktop",
-    "foliate", "localsend-bin", "tuxedo-bin", "claude-code",
-    "opencode-bin", "openai-codex-bin", "freedownloadmanager",
+    "localsend-bin", "tuxedo-bin", "claude-code",
+    "opencode-bin", "openai-codex-bin",
     "google-chrome", "chaotic-keyring", "chaotic-mirrorlist",
 )
 

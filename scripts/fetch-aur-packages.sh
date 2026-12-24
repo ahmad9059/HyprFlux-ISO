@@ -18,7 +18,6 @@ if ! command -v makepkg >/dev/null 2>&1; then
 fi
 
 packages=(
-    64gram-desktop-bin
     localsend-bin
     openai-codex-bin
     opencode-bin
