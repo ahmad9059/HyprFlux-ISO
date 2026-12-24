@@ -266,8 +266,10 @@ The workflow:
 
 ### ISO refresh
 
-`.github/workflows/refresh-iso.yml` publishes the current version again with the
-latest Arch packages on the 1st, 11th and 21st of each month:
+`.github/workflows/refresh-iso.yml` publishes `main` with the latest Arch packages
+after every push that can change the ISO, and on the 1st, 11th and 21st of each
+month. Changes to documentation do not start it, and neither do commits with
+`[skip ci]` in the message. It:
 
 1. builds the ISO from `main`, so `main` must always be fit to publish
 2. boots its UEFI and BIOS menus, installs it offline and checks the desktop after
@@ -288,7 +290,7 @@ the mirror for these.
 
 Triggers:
 
-- push to `main`
+- called by the ISO refresh
 - pull requests targeting `main`
 - manual `workflow_dispatch`
 

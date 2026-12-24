@@ -124,9 +124,12 @@ Not tested: installation on real NVIDIA and AMD cards.
 
 ## Automatic refresh
 
-`.github/workflows/refresh-iso.yml` runs on the 1st, 11th and 21st at 02:17 UTC.
-It builds `main` with current Arch packages, tests it, and publishes it under the
-version in `latest.json`. Only the date in the file name changes.
+`.github/workflows/refresh-iso.yml` runs after every push to `main`
+that can change the ISO, and on the 1st, 11th and 21st at 02:17 UTC. Documentation
+changes and commits with `[skip ci]` do not start it. It builds `main` with current Arch packages, tests it, and publishes it under the
+version in `latest.json`. Only the date in the file name changes; a second ISO on the
+same day is named `2026.12.25.2`. While one run publishes, only the newest waiting
+run is kept.
 
 | Job | What it does |
 |---|---|

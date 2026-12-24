@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-OLD, CURRENT, NEW = (f'hyprflux-2026.{day}-x86_64.iso' for day in ('12.01', '12.11', '12.21'))
+OLD, CURRENT, NEW = (f'hyprflux-2026.{day}-x86_64.iso' for day in ('12.01', '12.11', '12.11.2'))
 
 
 @unittest.skipUnless(shutil.which('rclone') and shutil.which('jq'), 'needs rclone and jq')
@@ -96,6 +96,21 @@ class RefreshWorkflowTests(unittest.TestCase):
         self.assertIn('firmware: [uefi, bios]', workflow)
         self.assertIn('bash tests/ci-vm-test.sh', workflow)
         self.assertNotIn('continue-on-error', workflow)
+
+        self.assertIn("github.event_name != 'workflow_dispatch' || inputs.publish", workflow)
+
+
+@unittest.skipUnless(shutil.which('jq'), 'needs jq')
+class VersionTests(unittest.TestCase):
+    def test_every_iso_of_a_day_gets_its_own_name(self):
+        for published, expected in (('2026.12.24', '2026.12.25'), ('2026.12.24.3', '2026.12.25'),
+                                    ('2026.12.25', '2026.12.25.2'), ('2026.12.25.2', '2026.12.25.3'),
+                                    ('2026.12.25.9', '2026.12.25.10')):
+            with tempfile.TemporaryDirectory() as temp:
+                (Path(temp) / 'latest.json').write_text(json.dumps({'file': f'hyprflux-{published}-x86_64.iso'}))
+                env = {**os.environ, 'HYPRFLUX_TODAY': '2026.12.25', 'HYPRFLUX_PUBLIC_URL': f'file://{temp}'}
+                result = subprocess.run(['bash', 'scripts/next-iso-version.sh'], cwd=ROOT, env=env, capture_output=True, text=True)
+                self.assertEqual(result.stdout.strip(), expected, result.stderr)
 
 
 if __name__ == '__main__':

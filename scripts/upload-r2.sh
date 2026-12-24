@@ -24,7 +24,7 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 name=$(basename "$iso")
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid version: $version"
-[[ $name =~ ^hyprflux-[0-9]{4}\.[0-9]{2}\.[0-9]{2}-x86_64\.iso$ ]] || fail "Unexpected file name: $name"
+[[ $name =~ ^hyprflux-[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?-x86_64\.iso$ ]] || fail "Unexpected file name: $name"
 [[ -f $iso && -f $iso.sha256 ]] || fail "The ISO or its .sha256 file is missing: $iso"
 if [[ -r $config ]]; then
     export RCLONE_CONFIG=$config

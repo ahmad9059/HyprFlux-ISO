@@ -1,8 +1,6 @@
 name: Build HyprFlux ISO
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -20,7 +18,7 @@ on:
         value: ${{ jobs.build-iso.outputs.name }}
 
 concurrency:
-  group: iso-build-${{ github.workflow }}-${{ github.ref }}
+  group: iso-build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -94,7 +92,9 @@ jobs:
             install -d -m 700 "$GNUPGHOME"
             printf '%s\n' "$ISO_SIGNING_PRIVATE_KEY" | gpg --batch --import
           fi
-          echo "Building HyprFlux ISO..."
+          HYPRFLUX_ISO_VERSION=$(bash scripts/next-iso-version.sh)
+          export HYPRFLUX_ISO_VERSION
+          echo "Building HyprFlux ISO $HYPRFLUX_ISO_VERSION..."
           bash build.sh
           echo "Build complete."
 

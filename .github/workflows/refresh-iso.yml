@@ -1,10 +1,13 @@
 name: Refresh ISO
 
-# Publishes the current version again with the latest Arch packages, about every
-# ten days: build, test in virtual machines, replace the older ISO on R2. It
-# builds main, so main must always be fit to publish.
+# Publishes main with the latest Arch packages, after every push that can change
+# the ISO and about every ten days: build, test in virtual machines, replace the
+# older ISO on R2. So main must always be fit to publish.
 
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'plans/**', 'releases/**']
   schedule:
     - cron: '17 2 1,11,21 * *'
   workflow_dispatch:
@@ -14,8 +17,10 @@ on:
         type: boolean
         default: false
 
+# One at a time, and never cancelled halfway through publishing. Of the runs that
+# wait, GitHub keeps the newest. Test runs do not take part.
 concurrency:
-  group: refresh-iso
+  group: refresh-iso${{ github.event_name == 'workflow_dispatch' && !inputs.publish && github.run_id || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -79,7 +84,7 @@ jobs:
   publish:
     name: Publish
     needs: [build, test]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.publish)
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: r2

@@ -96,7 +96,7 @@ hyprflux-iso/
 |   |                                   #   base-dots/ merged in)
 +-- test-qemu.sh                        # QEMU test launcher
 +-- .github/workflows/build-iso.yml     # CI build
-+-- .github/workflows/refresh-iso.yml   # Builds, tests and publishes main every ~10 days
++-- .github/workflows/refresh-iso.yml   # Builds, tests and publishes main on every push and every ~10 days
 ```
 
 ## Phase Plans
@@ -168,8 +168,8 @@ Fast regression checks: `python3 -m unittest discover -s tests -v`.
 Automated disposable KVM install/boot tests: see `tests/README.md`.
 Do not treat a passing build or mocked test as proof of an installed desktop.
 New versions remain drafts until the exact image passes the acceptance matrix.
-`refresh-iso.yml` republishes `main` with current packages after `tests/ci-vm-test.sh`,
-so never leave `main` in a state that must not reach users.
+Every push to `main` that can change the ISO is published by `refresh-iso.yml` once
+`tests/ci-vm-test.sh` passes (`[skip ci]` prevents it), so never leave `main` in a state that must not reach users.
 
 Installer changes must preserve stage logs, propagate critical errors, retain
 real systemctl, and never leave temporary sudo access or shims on failure.

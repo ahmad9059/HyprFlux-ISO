@@ -6,7 +6,7 @@ iso_name="hyprflux"
 iso_label="HYPRFLUX_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
 iso_publisher="HyprFlux <https://github.com/ahmad9059/HyprFlux>"
 iso_application="HyprFlux Arch Linux Installer"
-iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
+iso_version="${HYPRFLUX_ISO_VERSION:-$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)}"
 install_dir="hyprflux"
 buildmodes=('iso')
 bootmodes=(
