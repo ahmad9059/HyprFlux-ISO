@@ -1,0 +1,136 @@
+name: Refresh ISO
+
+# Publishes the current version again with the latest Arch packages, about every
+# ten days: build, test in virtual machines, replace the older ISO on R2. It
+# builds main, so main must always be fit to publish.
+
+on:
+  schedule:
+    - cron: '17 2 1,11,21 * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the ISO if the tests pass
+        type: boolean
+        default: false
+
+concurrency:
+  group: refresh-iso
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-iso.yml
+    secrets: inherit
+
+  test:
+    name: Test (${{ matrix.firmware }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware: [uefi, bios]
+    container:
+      image: archlinux:latest
+      options: --privileged
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git python qemu-desktop edk2-ovmf \
+            libisoburn xorg-server-xvfb mesa
+          df -h /__w
+          ls -l /dev/kvm
+
+      - uses: actions/checkout@v4
+
+      - name: Download the ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: candidate
+
+      - name: Install it and check the desktop
+        run: |
+          (cd candidate && sha256sum -c *.sha256)
+          bash tests/ci-vm-test.sh "${{ matrix.firmware }}" "$PWD/candidate/${{ needs.build.outputs.name }}"
+
+      - name: Keep logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-test-${{ matrix.firmware }}
+          include-hidden-files: true
+          path: |
+            .qemu-tests/*/*.log
+            .qemu-tests/*/*.png
+            .qemu-tests/*/image.sha256
+            .qemu-tests/*/machine.json
+          retention-days: 30
+
+  publish:
+    name: Publish
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: r2
+    permissions:
+      contents: write
+    container:
+      image: archlinux:latest
+    env:
+      ISO_NAME: ${{ needs.build.outputs.name }}
+    steps:
+      - name: Install dependencies
+        run: pacman -Syu --noconfirm --needed git rclone jq github-cli
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download the tested ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: candidate
+
+      - name: Replace the older ISO on R2
+        env:
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_REGION: auto
+          RCLONE_CONFIG_R2_NO_CHECK_BUCKET: 'true'
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          rclone cat r2:hyprflux-iso/latest.json > before.json
+          bash scripts/upload-r2.sh "$(jq -er .version before.json)" "candidate/$ISO_NAME"
+          rclone cat r2:hyprflux-iso/latest.json > after.json
+
+      - name: Update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/update-release.sh before.json after.json "candidate/$ISO_NAME.sha256"
+
+      # Also counts as activity: GitHub turns off schedules in public
+      # repositories after 60 days without any.
+      - name: Record the published ISO
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cp after.json releases/latest.json
+          git add releases/latest.json
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "chore(release): record $ISO_NAME [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main

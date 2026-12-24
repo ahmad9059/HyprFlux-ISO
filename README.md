@@ -264,10 +264,27 @@ The workflow:
 - builds the ISO with the prebuilt system image
 - uploads the ISO and checksum as workflow artifacts
 
-Releases are not built there. The tested ISO is uploaded from a computer with
-`scripts/upload-r2.sh` to Cloudflare R2, which serves
-`https://www.hyprflux.dev/<version>/<file>`. The GitHub release links to it, and
-[SourceForge](https://sourceforge.net/projects/hyprflux/files/) is the mirror.
+### ISO refresh
+
+`.github/workflows/refresh-iso.yml` publishes the current version again with the
+latest Arch packages on the 1st, 11th and 21st of each month:
+
+1. builds the ISO from `main`, so `main` must always be fit to publish
+2. boots its UEFI and BIOS menus, installs it offline and checks the desktop after
+   the reboot, in virtual machines (`tests/ci-vm-test.sh`)
+3. replaces the older of the two ISOs on Cloudflare R2 (`scripts/upload-r2.sh`)
+4. updates the checksum in the GitHub release and `releases/latest.json`
+
+If a step fails, the published ISO stays. To run it by hand, start **Refresh ISO**
+in the Actions tab; it publishes only when **publish** is selected.
+
+<https://www.hyprflux.dev/download/latest> always leads to the current ISO, and
+`/download/latest.sha256` to its checksum.
+
+New versions are released by hand: test the ISO, create the GitHub release, then
+run `scripts/upload-r2.sh <version> <iso>` with an R2 key. Later refreshes keep
+that version. [SourceForge](https://sourceforge.net/projects/hyprflux/files/) is
+the mirror for these.
 
 Triggers:
 

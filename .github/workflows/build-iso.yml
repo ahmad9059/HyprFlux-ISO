@@ -12,9 +12,15 @@ on:
         type: choice
         options: [zstd, xz]
         default: zstd
+  # Called by refresh-iso.yml
+  workflow_call:
+    outputs:
+      name:
+        description: File name of the ISO, and name of the artifact that holds it
+        value: ${{ jobs.build-iso.outputs.name }}
 
 concurrency:
-  group: iso-build-${{ github.ref }}
+  group: iso-build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -28,6 +34,8 @@ jobs:
   build-iso:
     name: Build ISO
     runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.iso.outputs.name }}
     container:
       image: archlinux:latest
       options: --privileged
@@ -41,7 +49,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm
           pacman -S --noconfirm --needed archiso grub git python gnupg \
-            base-devel curl unzip ca-certificates neovim
+            base-devel curl unzip ca-certificates neovim rclone jq
 
       - name: Checkout repository
         uses: actions/checkout@v4
