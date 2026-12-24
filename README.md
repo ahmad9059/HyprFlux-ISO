@@ -412,6 +412,8 @@ Behavior and integration details may continue to evolve as the HyprFlux installa
 
 ## License and Upstream Attribution
 
+The HyprFlux code in this repository is released under the [MIT License](LICENSE). Files adapted from upstream projects, such as the `archiso` profile, and the packages on the ISO keep their own licenses.
+
 This repository contains project-specific code and configuration for building the HyprFlux ISO. It also references upstream projects and assets used for integration, testing, and customization.
 
 Please review the licenses of:
