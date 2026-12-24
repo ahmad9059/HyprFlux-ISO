@@ -264,9 +264,10 @@ The workflow:
 - builds the ISO with the prebuilt system image
 - uploads the ISO and checksum as workflow artifacts
 
-Releases are not built there. The tested ISO is uploaded to
-[SourceForge](https://sourceforge.net/projects/hyprflux/files/), and the GitHub
-release links to it.
+Releases are not built there. The tested ISO is uploaded from a computer with
+`scripts/upload-r2.sh` to Cloudflare R2, which serves
+`https://www.hyprflux.dev/<version>/<file>`. The GitHub release links to it, and
+[SourceForge](https://sourceforge.net/projects/hyprflux/files/) is the mirror.
 
 Triggers:
 
