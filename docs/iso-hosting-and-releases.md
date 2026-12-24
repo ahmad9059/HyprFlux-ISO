@@ -74,9 +74,11 @@ Expected cost is $0 a month, apart from the yearly domain renewal.
   Download traffic is free.
 - Extra storage costs about $0.015 per GB a month. R2 bills it; it does not stop
   at the free limit.
-- The 10 GB is shared by every bucket in the Cloudflare account. Two ISOs plus
-  the other buckets take about 9.5 GB, so **keep at most two ISOs**. Two stop
-  fitting for free when an ISO grows past about 4.9 GB.
+- The 10 GB is shared by every bucket in the Cloudflare account. The bucket keeps
+  only the latest ISO, and holds two for the few minutes of an upload. The upload
+  stops before changing anything if both would not fit in 9.8 GB.
+- To go back to an earlier ISO: GitHub keeps the ISO of every run for 14 days as
+  an artifact, and SourceForge has the main releases.
 - Standard GitHub Actions runners are free for public repositories.
 
 ## Links
@@ -85,7 +87,7 @@ Expected cost is $0 a month, apart from the yearly domain renewal.
 `/download/latest.sha256` and `/download/latest.json` describe it. They read
 `latest.json` in the bucket through `api/download.js` in HyprFluxDocs. The site,
 READMEs and release notes should use these, never a dated file name: dated links
-stop working after about 20 days.
+stop working at the next refresh.
 
 ## Publishing a new version by hand
 
@@ -109,8 +111,8 @@ stop working after about 20 days.
    ```
 
 4. Run `scripts/upload-r2.sh v2.1.0 out/build-<id>/hyprflux-<date>-x86_64.iso`.
-   It keeps the current ISO, deletes older ones, uploads, downloads the public
-   copy to check it, and only then changes `latest.json`.
+   It uploads, downloads the public copy to check it, changes `latest.json`, and
+   three minutes later deletes the ISO it replaces.
 5. Upload it to SourceForge, and delete the R2 key.
 
 ## Verified for v2.0.0

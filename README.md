@@ -274,7 +274,8 @@ month. Changes to documentation do not start it, and neither do commits with
 1. builds the ISO from `main`, so `main` must always be fit to publish
 2. boots its UEFI and BIOS menus, installs it offline and checks the desktop after
    the reboot, in virtual machines (`tests/ci-vm-test.sh`)
-3. replaces the older of the two ISOs on Cloudflare R2 (`scripts/upload-r2.sh`)
+3. uploads it to Cloudflare R2, checks the public copy, and then deletes the ISO it
+   replaces (`scripts/upload-r2.sh`)
 4. updates the checksum in the GitHub release and `releases/latest.json`
 
 If a step fails, the published ISO stays. To run it by hand, start **Refresh ISO**

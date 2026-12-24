@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bring the GitHub release of an ISO version in line with the ISO that
 # scripts/upload-r2.sh published: file name, size and checksum in the notes, and the
-# .sha256 files of the two ISOs that can be downloaded.
+# .sha256 file of the ISO that can be downloaded.
 #
 # Usage: scripts/update-release.sh previous-latest.json latest.json iso.sha256
 set -euo pipefail
@@ -27,6 +27,6 @@ gh release edit "$version" --repo "$repo" --notes-file - <<< "$notes"
 gh release view "$version" --repo "$repo" --json assets --jq '.assets[].name' \
     | while read -r asset; do
         [[ $asset == *.iso.sha256 ]] || continue
-        [[ $asset == "$new_file.sha256" || $asset == "$old_file.sha256" ]] && continue
+        [[ $asset == "$new_file.sha256" ]] && continue
         gh release delete-asset "$version" "$asset" --repo "$repo" --yes
     done

@@ -34,7 +34,7 @@ class PublishingTests(unittest.TestCase):
 
     def publish(self, iso=None, **env):
         env = {**os.environ, 'HYPRFLUX_R2_CONFIG': str(self.temp / 'none'), 'HYPRFLUX_R2_BUCKET': str(self.bucket),
-               'HYPRFLUX_PUBLIC_URL': f'file://{self.bucket}', **env}
+               'HYPRFLUX_PUBLIC_URL': f'file://{self.bucket}', 'HYPRFLUX_DELETE_DELAY': '0', **env}
         return subprocess.run(['bash', 'scripts/upload-r2.sh', 'v2.0.0', str(iso or self.iso)],
                               cwd=ROOT, env=env, capture_output=True, text=True)
 
@@ -46,14 +46,13 @@ class PublishingTests(unittest.TestCase):
         self.assertEqual(self.isos(), [OLD, CURRENT])
         self.assertEqual(json.loads(self.latest.read_text())['path'], f'v2.0.0/{CURRENT}')
 
-    def test_new_iso_replaces_the_oldest_and_keeps_the_previous(self):
+    def test_only_the_new_iso_remains(self):
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.isos(), [CURRENT, NEW])
-        self.assertEqual(len(list(self.bucket.rglob('*.sha256'))), 2)
+        self.assertEqual(self.isos(), [NEW])
+        self.assertEqual(len(list(self.bucket.rglob('*.sha256'))), 1)
         latest = json.loads(self.latest.read_text())
         self.assertEqual(latest['path'], f'v2.0.0/{NEW}')
-        self.assertEqual(latest['previous'], f'v2.0.0/{CURRENT}')
         self.assertEqual(latest['size'], self.iso.stat().st_size)
         self.assertEqual(latest['sha256'], hashlib.sha256(self.iso.read_bytes()).hexdigest())
 
@@ -86,7 +85,7 @@ class PublishingTests(unittest.TestCase):
         self.assertEqual(json.loads(self.latest.read_text())['path'], f'v2.0.0/{CURRENT}')
         # The next run cleans up and succeeds.
         self.assertEqual(self.publish().returncode, 0)
-        self.assertEqual(self.isos(), [CURRENT, NEW])
+        self.assertEqual(self.isos(), [NEW])
 
 
 class RefreshWorkflowTests(unittest.TestCase):

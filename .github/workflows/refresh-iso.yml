@@ -2,7 +2,7 @@ name: Refresh ISO
 
 # Publishes main with the latest Arch packages, after every push that can change
 # the ISO and about every ten days: build, test in virtual machines, replace the
-# older ISO on R2. So main must always be fit to publish.
+# ISO on R2. So main must always be fit to publish.
 
 on:
   push:
@@ -108,7 +108,7 @@ jobs:
           name: ${{ needs.build.outputs.name }}
           path: candidate
 
-      - name: Replace the older ISO on R2
+      - name: Replace the ISO on R2
         env:
           RCLONE_CONFIG_R2_TYPE: s3
           RCLONE_CONFIG_R2_PROVIDER: Cloudflare
