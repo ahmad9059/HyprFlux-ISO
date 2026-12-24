@@ -15,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 
+BLINK_LIBRARY = "lazy/blink.cmp/target/release/libblink_cmp_fuzzy.so"
+
 
 def git(*args, check=True, text=True):
     return subprocess.run(["git", "-c", "safe.directory=*", *args], check=check,
@@ -45,6 +47,7 @@ def main():
     if (not args.force and complete.is_file() and marker.is_file()
             and marker.read_text().strip() == revision
             and (destination / "lazy/lazy.nvim").is_dir()
+            and (destination / BLINK_LIBRARY).is_file()
             and (destination / "base46/defaults").is_file()):
         print(f"Reusing cached Neovim plugin data ({destination})")
         return
@@ -90,17 +93,33 @@ def main():
                 )
             return result.returncode, log
 
-        # First run bootstraps lazy.nvim and installs plugins; sync finishes
-        # pending installs/builds. Retry both a few times on flaky networks.
+        # First run bootstraps lazy.nvim and installs plugins; restore finishes
+        # pending installs/builds at the versions of the lock file (sync would
+        # update them). Retry both a few times on flaky networks.
         for attempt in range(1, 4):
             print(f"Bootstrapping Neovim plugins (attempt {attempt}/3)...")
             run_nvim(env, ["-c", "qa"], "bootstrap.log", 900)
+            # Installing plugins rewrites the lock file.
+            git("-C", str(config_destination), "checkout", "-q", "HEAD", "--", "lazy-lock.json")
             result, log = run_nvim(
-                env, ["-c", "Lazy! sync", "-c", "qa"], "sync.log", 1200
+                env, ["-c", "Lazy! restore", "-c", "qa"], "restore.log", 1200
             )
+            # Lazy leaves plugins with submodules half checked out, which blocks
+            # their updates.
+            for name in expected:
+                plugin = str(home / ".local/share/nvim/lazy" / name)
+                git("-C", plugin, "checkout", "-q", "--force", "--detach", lock[name]["commit"], check=False)
+                if git("-C", plugin, "status", "--porcelain", check=False).returncode:
+                    # A submodule that could not be downloaded: make it an unused one.
+                    for line in git("-C", plugin, "ls-files", "--stage").stdout.splitlines():
+                        if line.startswith("160000 "):
+                            Path(plugin, line.split("\t", 1)[1], ".git").unlink(missing_ok=True)
+                    shutil.rmtree(Path(plugin, ".git/modules"), ignore_errors=True)
+                git("-C", plugin, "clean", "-qfd", "-e", "doc/tags", check=False)
             missing = [
                 name for name in expected
-                if not (home / ".local/share/nvim/lazy" / name / ".git").is_dir()
+                if git("-C", str(home / ".local/share/nvim/lazy" / name), "rev-parse", "HEAD",
+                       check=False).stdout.strip() != lock[name]["commit"]
             ]
             if not missing and (home / ".local/share/nvim/base46/defaults").is_file():
                 break
@@ -112,11 +131,21 @@ def main():
                     f"(last exit {result})"
                 )
 
-        # An interrupted update leaves changed files, which block later updates.
-        for name in expected:
-            plugin = str(home / ".local/share/nvim/lazy" / name)
-            git("-C", plugin, "reset", "-q", "--hard", "HEAD")
-            git("-C", plugin, "clean", "-qfd", "-e", "doc/tags")
+        for name in expected:  # Raises if Git cannot read a plugin
+            git("-C", str(home / ".local/share/nvim/lazy" / name), "status", "--porcelain")
+
+        # blink.cmp downloads its matching library at the first completion, which
+        # needs the internet. Fetch it now.
+        library = home / ".local/share/nvim" / BLINK_LIBRARY
+        for _ in range(3):
+            run_nvim(env, ["-c", f"lua vim.opt.rtp:append('{home}/.local/share/nvim/lazy/blink.cmp'); local done; "
+                           "require('blink.cmp.fuzzy.download').ensure_downloaded(function() done = true end); "
+                           "vim.wait(120000, function() return done end)", "-c", "qa"], "blink.log", 180)
+            if library.is_file():
+                break
+        else:
+            print((logs / "blink.log").read_text(errors="replace")[-2000:], file=sys.stderr)
+            raise SystemExit("The blink.cmp library could not be downloaded")
 
         # Verify the cached data starts with git unavailable (offline launch).
         fake_bin = temp / "fakebin"

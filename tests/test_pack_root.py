@@ -80,6 +80,29 @@ class PackRootTests(unittest.TestCase):
             info = (installed / 'own file.bin.zst').stat()
             self.assertEqual((info.st_mode & 0o777, int(info.st_mtime)), (0o640, 1000))
 
+    def test_shallow_plugins_keep_the_tag_of_their_version(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp) / 'plugin'
+            env = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
+
+            def git(*args):
+                return subprocess.run(['git', '-C', str(plugin), '-c', 'user.name=T', '-c', 'user.email=t@example.invalid',
+                                       *args], env=env, check=True, capture_output=True, text=True).stdout.strip()
+            plugin.mkdir()
+            git('init', '-q', '-b', 'main')
+            for version in ('v1', 'v2'):
+                (plugin / 'file').write_text(version)
+                git('add', '.')
+                git('commit', '-qm', version)
+                git('tag', '-a', version, '-m', version)
+            commit = git('rev-parse', 'HEAD')
+            subprocess.run(['bash', str(ROOT / 'image/shallow-repository.sh'), str(plugin)], check=True)
+            self.assertEqual(git('describe', '--tags', '--exact-match'), 'v2')
+            self.assertEqual(git('tag'), 'v2')
+            self.assertEqual(git('rev-parse', 'HEAD'), commit)
+            self.assertEqual(git('rev-list', '--count', 'HEAD'), '1')
+            self.assertEqual(git('status', '--porcelain'), '')
+
 
 if __name__ == '__main__':
     unittest.main()

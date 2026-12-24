@@ -124,7 +124,7 @@ class PackageCacheTests(unittest.TestCase):
         self.assertIn('AgentsTmux.git', assets)
         self.assertIn('344436913b1678670bce930dfd3e65921a7b1911', assets)
         nvim_fetch = (ROOT / 'scripts/fetch-nvim-plugins.py').read_text()
-        self.assertIn('Lazy! sync', nvim_fetch)
+        self.assertIn('Lazy! restore', nvim_fetch)
         self.assertIn('NVIM_OFFLINE_OK', nvim_fetch)
         self.assertIn('.hyprflux-complete', nvim_fetch)
         nvim_fetch_sh = (ROOT / 'scripts/fetch-nvim-plugins.sh').read_text()

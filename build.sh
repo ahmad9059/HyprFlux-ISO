@@ -130,6 +130,7 @@ for asset in \
     "${asset_root}/git/tmux-resurrect.git/objects" \
     "${asset_root}/git/AgentsTmux.git/objects" \
     "${asset_root}/nvim-data/lazy/lazy.nvim" \
+    "${asset_root}/nvim-data/lazy/blink.cmp/target/release/libblink_cmp_fuzzy.so" \
     "${asset_root}/nvim-data/base46/defaults" \
     "${asset_root}/nvim-data/.hyprflux-complete"; do
     [[ -e "$asset" ]] || { echo "Error: required cached asset missing: ${asset}" >&2; exit 1; }

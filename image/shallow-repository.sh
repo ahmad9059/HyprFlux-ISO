@@ -13,6 +13,8 @@ for repository in "$@"; do
     [[ -d "$data" ]] || continue
     commit=$(git -C "$repository" rev-parse HEAD)
     head=$(git -C "$repository" symbolic-ref -q HEAD || true)
+    # blink.cmp finds its prebuilt library by the tag of its version.
+    tags=$(git -C "$repository" tag --points-at HEAD)
     default=$(git -C "$repository" symbolic-ref -q refs/remotes/origin/HEAD || true)
     rm -rf "$work/new.git"
     git init -q --bare "$work/new.git"
@@ -26,6 +28,7 @@ for repository in "$@"; do
         git -C "$repository" update-ref "refs/heads/${default##*/}" "$commit"
         git -C "$repository" symbolic-ref refs/remotes/origin/HEAD "$default"
     fi
+    for tag in $tags; do git -C "$repository" update-ref "refs/tags/$tag" "$commit"; done
     [[ "$(git -C "$repository" rev-parse HEAD)" == "$commit" ]]
     git -C "$repository" fsck --connectivity-only >/dev/null 2>&1
 done
