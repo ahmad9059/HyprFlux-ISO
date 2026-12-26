@@ -10,7 +10,8 @@ Everything that changed in the last two weeks in the three HyprFlux repositories
 
 Written on 26 December 2026 from the code changes in each repository, the CI runs,
 the releases and the test notes. Times are Pakistan time (UTC+5) unless
-marked UTC. The last commit covered is from 25 December.
+marked UTC. The last commit covered is
+`5639336` in HyprFlux from 26 December. The commit that added this report is not counted.
 
 ## Contents
 
@@ -47,10 +48,10 @@ user's computer. It now carries the finished system and copies it to the disk.
 
 | Repository | Commits | Files changed | Lines added | Lines removed |
 |---|---:|---:|---:|---:|
-| HyprFlux | 11 | 30 | 289 | 286 |
+| HyprFlux | 14 | 32 | 290 | 287 |
 | HyprFlux-ISO | 32 | 67 | 5,385 | 3,523 |
 | HyprFluxDocs | 32, and 1 merge | 146 | 3,472 | 11,828 |
-| **Total** | **75, and 1 merge** | **243** | **9,146** | **15,637** |
+| **Total** | **78, and 1 merge** | **245** | **9,147** | **15,638** |
 
 Most lines removed from HyprFluxDocs are generated VitePress cache files and the
 lockfile. Two of the HyprFlux-ISO commits were made by the publishing workflow.
@@ -65,8 +66,9 @@ lockfile. Two of the HyprFlux-ISO commits were made by the publishing workflow.
 | 23 Dec | | Prebuilt system image and graphics drivers; release process tried out | Release 2.0.0 and download pages |
 | 24 Dec | README for 2.0.0; eleven applications removed | Hosting on Cloudflare R2; automatic refresh | Every guide updated; downloads from our own domain; permanent "latest" link |
 | 25 Dec | README buttons | ISO reduced to 3.2 GB; automatic publishing; Neovim completion fix; MIT license | Support page, RSS, new landing page, shortcut corrections, 4K screenshots |
+| 26 Dec | CachyOS screenshot in the README replaced | | |
 
-There were no commits from 13 to 20 December or on 26 December.
+There were no commits from 13 to 20 December.
 
 ## 3. HyprFlux-ISO
 
@@ -362,7 +364,8 @@ Commits `201a4cb`, `3444369`
 
 ### 4.4 README and changelog
 
-Commits `954f787`, `88d7f95`, `ccf2315`, `560fb08`, `6d00887`, `179d832`
+Commits `954f787`, `88d7f95`, `ccf2315`, `560fb08`, `6d00887`, `179d832`,
+`850535b`, `1712864`, `5639336`
 
 - Describes both ways to install: the offline ISO for a new computer, and the online
   command for an existing Arch Linux.
@@ -371,6 +374,13 @@ Commits `954f787`, `88d7f95`, `ccf2315`, `560fb08`, `6d00887`, `179d832`
 - Links to the latest ISO instead of a dated file, without a fixed size.
 - Download buttons and wording that match the website.
 - The changelog covers 2.0.0 and the later application removals.
+- The desktop screenshot showed CachyOS. It now shows a clean HyprFlux installation and
+  is stored as `review/desktop.webp`.
+
+README screenshots must stay 1920x1080. GitHub sizes table columns by picture width, so
+a first 3840-pixel version made the right column twice as wide as the left (522 and 261
+pixels). After the fix all ten measured 391 to 392 pixels on the live page. Use a new
+file name when replacing a picture, because GitHub and browsers keep old copies.
 
 ## 5. HyprFluxDocs
 
@@ -455,6 +465,10 @@ The page is now made of its own components in `docs/.vitepress/theme/home/`:
   565 lines. It was replaced by the single wallpaper the same night.
 - The gallery pictures were replaced twice. The current ones come from 4K screenshots
   of a clean HyprFlux installation.
+- The gallery shows Desktop, Wallpapers, Launcher, Neovim, Files, Login and Lock screen.
+  Launcher replaced Music, which showed `ncmpcpp`, a player HyprFlux does not include.
+- For the pictures only, the launcher, wallpaper picker and lock screen text was enlarged
+  and the tmux weather was set to London. Both problems are in [Open items](#9-open-items).
 - Pictures are AVIF files in several sizes, up to 3840 pixels wide for the wallpaper
   and 2880 for the gallery. A phone loads a small one.
 - Lighthouse gave 100 in all four categories on mobile and desktop when the redesign
@@ -552,6 +566,7 @@ publishing. How to run them: [tests/README.md](../tests/README.md).
 | Firefox showed `PR_CONNECT_RESET_ERROR` on download | Some providers cut connections that use ECH | ECH turned off, explained in `54558b6` |
 | Published ISO could not be recorded | The Git step failed; the next commit set the Git identity and handled a moved `main` | `da401a2` |
 | Download links stopped working after a refresh | Links named a dated file | `303192d`, `560fb08` |
+| README screenshot columns had different widths | One picture was 3840 pixels wide; cached copies kept the old layout | `1712864`, `5639336` |
 
 ## 9. Open items
 
@@ -559,6 +574,8 @@ publishing. How to run them: [tests/README.md](../tests/README.md).
 |---|---|
 | The tmux weather location is one fixed city for every user (`.tmux.conf`, line 47) | HyprFlux |
 | Rofi and Hyprlock text is about half the expected size on a 4K screen at 2x scaling | HyprFlux |
+| README launcher picture (`review/4.webp`) shows removed applications; `review/9.webp` shows `ncmpcpp`, which is not included | HyprFlux |
+| The download and showcase pages still use the CachyOS picture (`/showcase/5.webp` and `.avif`) | HyprFluxDocs |
 | AMD graphics are not tested on a real computer | HyprFlux-ISO |
 | SourceForge uploads are done by hand, so the mirror can fall behind | HyprFlux-ISO |
 | The "Current state" table in `iso-hosting-and-releases.md` still shows the 22 December ISO | HyprFlux-ISO |
@@ -586,6 +603,9 @@ Oldest first in each repository.
 | 24 Dec 23:00 | [`3444369`](https://github.com/ahmad9059/HyprFlux/commit/344436913b1678670bce930dfd3e65921a7b1911) | feat(packages): drop Firefox, VS Code and OBS Studio |
 | 25 Dec 00:12 | [`6d00887`](https://github.com/ahmad9059/HyprFlux/commit/6d00887b5294b3ea030d45843cba38fad0e1778b) | docs(readme): drop the fixed ISO size |
 | 25 Dec 12:55 | [`179d832`](https://github.com/ahmad9059/HyprFlux/commit/179d8321f3566a34a02bdf3a408d657a0e833d37) | docs(readme): add download buttons and match the site |
+| 26 Dec 14:28 | [`850535b`](https://github.com/ahmad9059/HyprFlux/commit/850535bdba75a8f0f4c8ddd0029326a104003503) | docs(readme): replace the CachyOS screenshot with a 4K one of HyprFlux |
+| 26 Dec 14:30 | [`1712864`](https://github.com/ahmad9059/HyprFlux/commit/1712864c03db5831286709e91476f71d2cf72911) | docs(readme): restore the screenshot size so the table columns stay even |
+| 26 Dec 14:31 | [`5639336`](https://github.com/ahmad9059/HyprFlux/commit/5639336a0ce3e5072b4b428216dfcbbd4663d348) | docs(readme): rename the desktop screenshot to get past cached copies |
 
 ### HyprFlux-ISO
 
